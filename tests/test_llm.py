@@ -74,3 +74,38 @@ def test_transcript_is_saved_even_when_the_agent_fails(tmp_path):
     with pytest.raises(AgentError):
         run(tmp_path, FakeClient(reply("refusal")), sessions=out)
     assert [f.name for f in out.iterdir()] == ["0001-agent.json"]
+
+
+def text(value):
+    return NS(type="text", text=value)
+
+
+def test_unparseable_stream_is_an_agent_failure(tmp_path):
+    class Garbled(FakeClient):
+        def stream(self, **request):
+            raise ValueError("Unable to parse tool parameter JSON")
+
+    with pytest.raises(AgentError, match="unreadable"):
+        run(tmp_path, Garbled())
+
+
+def test_fallback_mid_reply_drops_earlier_tool_calls_and_joins_text(tmp_path):
+    switch = NS(type="fallback")
+    thinking = NS(type="thinking")
+    early, late = tool_use("a.py"), tool_use("a.py")
+    early.id, late.id = "early", "late"
+    client = FakeClient(
+        reply("tool_use", thinking, early, switch, late),
+        reply("end_turn", text(ANSWER[:20]), switch, text(ANSWER[20:])))
+    _, verdict = run(tmp_path, client)
+    assert verdict.verdict == "rejected"
+    echoed, results = client.requests[1]["messages"][1:3]
+    assert echoed["content"] == [switch, late]
+    assert [r["tool_use_id"] for r in results["content"]] == ["late"]
+
+
+def test_usage_counts_every_attempt(tmp_path):
+    answer = reply("end_turn", text(ANSWER))
+    answer.usage.iterations = [NS(input_tokens=10, output_tokens=1), NS(input_tokens=20, output_tokens=2)]
+    llm, _ = run(tmp_path, FakeClient(answer))
+    assert llm.usage["input_tokens"] == 30 and llm.usage["output_tokens"] == 3

@@ -67,10 +67,16 @@ With `--sandbox`, an agent writes a script for each confirmed finding and runs i
 container. A finding is marked **reproduced** only if the harness itself sees that:
 
 1. the script succeeds on every replay (`--replays`, default 3), each in a fresh container;
-2. it fails once the cited source file is emptied, so it depends on that code;
+2. it fails once the cited source file is emptied, so a script that never needed that file
+   is thrown out;
 3. a separate judge agent agrees it exercises the target instead of faking the effect.
 
-Needs Docker and a local image. The default has only Python:
+These checks have limits. Emptying a file shows that the script needs the file, not that it
+needs the flaw, and code in a hostile repository can read the success marker and print it.
+The judge is a model and can be wrong, so read the script before you rely on a result. A
+control run that hits the time or memory limit is marked **inconclusive**.
+
+Needs Docker and a local image with `sh` in it. The default has only Python:
 
 ```bash
 docker pull python:3.13-slim
@@ -97,10 +103,15 @@ confirmed but some agents failed, `130` interrupted.
 
 ## Before you run it
 
-- **Source code is sent to the Claude API.** Files that look like secret stores (`.env`,
-  keys, state files) are withheld, but secrets hard-coded in source are not detected.
-- **It costs money.** A scan makes many long model calls; there is no spend cap beyond
-  `--max-tasks`, `--rounds` and `--max-turns`. The report shows token usage.
+- **Source code is sent to the Claude API.** Files with names that usually mean secrets
+  (`.env`, keys, state files, credential files) are withheld. Secrets hard-coded in source,
+  or kept under other names, are sent.
+- **Not every file is read.** Binary files, files over 1 MB, and dependency and build
+  directories (`vendor`, `node_modules`, `build`, `dist`, `target`) are skipped. The report
+  lists them under "Files not scanned".
+- **It costs money, with no spend cap.** `--max-tasks` limits hunt tasks only. Validator,
+  tracer and reproducer calls grow with the number of findings. The report shows token
+  usage.
 - **Nothing is executed unless you pass `--sandbox`.** Then model-written scripts run the
   target's code in containers on your machine.
 - **Results need review.** An empty report does not mean the code is safe.

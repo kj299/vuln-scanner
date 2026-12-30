@@ -6,6 +6,9 @@
       "lines": [
         12,
         13
+      ],
+      "keywords": [
+        "sql"
       ]
     },
     {
@@ -14,6 +17,10 @@
       "lines": [
         20,
         21
+      ],
+      "keywords": [
+        "command",
+        "shell"
       ]
     },
     {
@@ -22,6 +29,10 @@
       "lines": [
         28,
         30
+      ],
+      "keywords": [
+        "traversal",
+        "path"
       ]
     }
   ],
@@ -32,6 +43,9 @@
       "lines": [
         16,
         17
+      ],
+      "keywords": [
+        "sql"
       ]
     },
     {
@@ -40,6 +54,11 @@
       "lines": [
         24,
         25
+      ],
+      "keywords": [
+        "command",
+        "shell",
+        "injection"
       ]
     },
     {
@@ -48,6 +67,10 @@
       "lines": [
         33,
         38
+      ],
+      "keywords": [
+        "traversal",
+        "path"
       ]
     }
   ]

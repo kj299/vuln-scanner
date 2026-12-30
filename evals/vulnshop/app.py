@@ -21,8 +21,8 @@ def ping(host):
     return subprocess.check_output("ping -c 1 " + host, shell=True)
 
 
-def disk_usage(folder):
-    return subprocess.check_output("du -sh " + shlex.quote(folder), shell=True)
+def banner(text):
+    return subprocess.check_output("printf '%s\\n' " + shlex.quote(text), shell=True)
 
 
 def read_invoice(name):
@@ -42,7 +42,7 @@ ROUTES = {
     "/user": find_user,
     "/item": find_item,
     "/ping": ping,
-    "/du": disk_usage,
+    "/banner": banner,
     "/invoice": read_invoice,
     "/upload": read_upload,
 }

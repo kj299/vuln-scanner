@@ -22,6 +22,13 @@ from .repo import Repo
 DEFAULT_IMAGE = "python:3.13-slim"
 INTERPRETERS = {"python3": "poc.py", "sh": "poc.sh"}
 MARKER_ENV = "VULNSCAN_MARKER"
+STARTED_ENV = "VULNSCAN_STARTED"
+# Printed by the harness inside the container before the script starts. Without it
+# the run says nothing about the script: docker or the mounts failed.
+LAUNCH = f'echo "${STARTED_ENV}"; exec "$0" "$1"'
+# Docker's client config can inject the host's proxies, credentials included.
+PROXY_VARS = tuple(name for base in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY")
+                   for name in (base, base.lower()))
 KEEP_OUTPUT = 4000  # characters kept from each end of a run's output
 MAX_SCRIPT_CHARS = 50_000
 
@@ -36,6 +43,11 @@ class Run:
     output: str
     marker_printed: bool
     timed_out: bool = False
+
+    @property
+    def killed(self) -> bool:
+        """Stopped by the time or memory limit rather than finishing."""
+        return self.timed_out or self.exit_code == 137
 
     @property
     def succeeded(self) -> bool:
@@ -59,7 +71,11 @@ class Sandbox:
         self._stage: tempfile.TemporaryDirectory | None = None
 
     def check(self) -> None:
-        """Fail before any money is spent if containers cannot be run."""
+        """Fail before any money is spent if containers cannot be run.
+
+        Runs one real container with the same limits as a proof of concept, so an
+        unknown runtime or an unsupported flag shows up now.
+        """
         try:
             done = subprocess.run([self.docker, "image", "inspect", self.image],
                                   capture_output=True, text=True, timeout=30)
@@ -70,6 +86,14 @@ class Sandbox:
                 f"sandbox image {self.image} is not available ({done.stderr.strip()}); "
                 f"build it or run: {self.docker} pull {self.image}")
 
+        async def trial() -> Run:
+            with self:
+                return await self.run("sh", f'echo "${MARKER_ENV}"')
+
+        result = asyncio.run(trial())
+        if not result.succeeded:
+            raise SandboxError(f"trial container failed: {result.describe().strip()}")
+
     def __enter__(self) -> "Sandbox":
         # Only indexed files are copied, so withheld secrets never enter a
         # container whose output is sent back to the model.
@@ -79,8 +103,9 @@ class Sandbox:
         for rel in self.repo.files:
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.repo.root / rel, target)
-            target.chmod(0o644)
+            source = self.repo.root / rel
+            shutil.copyfile(source, target)
+            target.chmod(0o755 if source.stat().st_mode & 0o111 else 0o644)
         for directory in root.rglob("*"):
             if directory.is_dir():
                 directory.chmod(0o755)
@@ -91,7 +116,7 @@ class Sandbox:
             self._stage.cleanup()
             self._stage = None
 
-    def command(self, name: str, poc_dir: Path, interpreter: str, marker: str,
+    def command(self, name: str, poc_dir: Path, interpreter: str, marker: str, started: str,
                 hide: str | None) -> list[str]:
         src = self._stage.name
         args = [
@@ -105,12 +130,16 @@ class Sandbox:
             "--mount", f"type=bind,source={poc_dir},target=/poc,readonly",
             "--workdir", "/tmp", "--env", "HOME=/tmp",
             "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", f"{MARKER_ENV}={marker}",
+            "--env", f"{STARTED_ENV}={started}",
         ]
-        if hide:  # control run: the named source file reads as empty
-            args += ["--mount", f"type=bind,source=/dev/null,target=/src/{hide},readonly"]
+        for variable in PROXY_VARS:
+            args += ["--env", f"{variable}="]
+        if hide:  # control run: the named source file is replaced by an empty one
+            args += ["--mount", f"type=bind,source={poc_dir}/empty,target=/src/{hide},readonly"]
         if self.runtime:
             args += ["--runtime", self.runtime]
-        return args + ["--entrypoint", interpreter, self.image, f"/poc/{INTERPRETERS[interpreter]}"]
+        return args + ["--entrypoint", "sh", self.image, "-c", LAUNCH,
+                       interpreter, f"/poc/{INTERPRETERS[interpreter]}"]
 
     async def run(self, interpreter: str, script: str, hide: str | None = None) -> Run:
         if self._stage is None:
@@ -119,10 +148,12 @@ class Sandbox:
             raise ValueError(f"interpreter must be one of {sorted(INTERPRETERS)}")
         if len(script) > MAX_SCRIPT_CHARS:
             raise ValueError("script is too long")
-        if hide is not None and (hide not in self.repo.files or "," in hide):
+        # These characters would change the meaning of the --mount argument.
+        if hide is not None and (hide not in self.repo.files or set(hide) & set(',"\r\n')):
             raise SandboxError(f"cannot hide {hide!r} for a control run")
         name = f"vulnscan-{secrets.token_hex(8)}"
         marker = f"VULNSCAN-{secrets.token_hex(8)}"
+        started = f"VULNSCAN-START-{secrets.token_hex(8)}"
         async with self._limit:
             with tempfile.TemporaryDirectory(prefix="vulnscan-poc-") as tmp:
                 poc_dir = Path(tmp)
@@ -130,10 +161,12 @@ class Sandbox:
                 poc = poc_dir / INTERPRETERS[interpreter]
                 poc.write_text(script, encoding="utf-8")
                 poc.chmod(0o644)
-                return await self._execute(
-                    name, self.command(name, poc_dir, interpreter, marker, hide), marker)
+                (poc_dir / "empty").touch()
+                (poc_dir / "empty").chmod(0o644)
+                command = self.command(name, poc_dir, interpreter, marker, started, hide)
+                return await self._execute(name, command, marker, started)
 
-    async def _execute(self, name: str, command: list[str], marker: str) -> Run:
+    async def _execute(self, name: str, command: list[str], marker: str, started: str) -> Run:
         try:
             process = await asyncio.create_subprocess_exec(
                 *command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -162,15 +195,26 @@ class Sandbox:
         finally:
             if process.returncode is None:  # timeout or cancellation
                 await self._kill(name, process)
-        if process.returncode == 125:  # docker's own failure, not the script's
-            raise SandboxError(head.decode(errors="replace").strip())
         output = (head + tail).decode(errors="replace")
+        if started not in output:
+            raise SandboxError(f"the container did not start the script: {output.strip()[:500]}")
+        output = output.replace(f"{started}\n", "", 1)
         return Run(process.returncode, output, seen_marker, timed_out)
 
     async def _kill(self, name: str, process) -> None:
+        async def discard() -> None:
+            # Unread output fills the pipe, and then `docker kill` never returns.
+            while await process.stdout.read(65536):
+                pass
+
+        reader = asyncio.create_task(discard())
         killer = await asyncio.create_subprocess_exec(
             self.docker, "kill", name, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        await killer.wait()
+        try:
+            await asyncio.wait_for(killer.wait(), 30)
+        except TimeoutError:
+            killer.kill()
         if process.returncode is None:
             process.kill()
         await process.wait()
+        await reader
