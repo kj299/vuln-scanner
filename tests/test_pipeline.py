@@ -58,7 +58,9 @@ def scan(tmp_path, **kwargs):
 def test_full_pipeline(tmp_path):
     llm, result = scan(tmp_path)
     assert result.complete
-    assert [f.verdict.verdict for f in result.findings] == ["confirmed", "confirmed", "rejected"]
+    assert [f.verdict and f.verdict.verdict for f in result.findings] == [
+        "confirmed", "confirmed", "rejected", None]
+    assert result.findings[3].duplicate_of == "F001"  # the variant hunter's repeat is kept
     assert result.findings[1].duplicate_of == "F001"
     roles = Counter(role for role, _ in llm.calls)
     assert roles[prompts.TRACE] == 1  # only the unique confirmed finding
@@ -67,6 +69,7 @@ def test_full_pipeline(tmp_path):
     text = report.to_markdown(result)
     assert "1 confirmed, 0 need review, 1 rejected" in text
     assert "````\n```\ncode\n````" in text
+    assert "Also at:** `app.py:2`\n" in text and "Not validated" not in text
 
 
 def test_failed_validator_is_reported_not_dropped(tmp_path):

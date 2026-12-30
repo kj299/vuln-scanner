@@ -10,14 +10,17 @@ def score(report: dict, expected: dict) -> dict:
                  if f["verdict"] and f["verdict"]["verdict"] == "confirmed"]
 
     def hits(entry):
+        """Confirmed claims of the planted kind on the planted lines."""
         low, high = entry["lines"]
-        return [c for c in confirmed if c["file"] == entry["file"] and low <= c["line"] <= high]
+        return [c for c in confirmed
+                if c["file"] == entry["file"] and low <= c["line"] <= high
+                and any(word in f"{c['attack_class']} {c['title']}".lower() for word in entry["keywords"])]
 
     return {
         "found": [e["name"] for e in expected["vulnerable"] if hits(e)],
         "missed": [e["name"] for e in expected["vulnerable"] if not hits(e)],
         "false_positives": [e["name"] for e in expected["safe"] if hits(e)],
-        # Confirmed somewhere else: read these by hand, they may be real.
+        # Anything else confirmed: read these by hand, they may be real.
         "unplanned": [f"{c['file']}:{c['line']} {c['title']}" for c in confirmed
                       if not any(c in hits(e) for e in expected["vulnerable"] + expected["safe"])],
     }

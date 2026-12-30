@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import json
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Awaitable, Callable, TypeVar
@@ -13,6 +14,7 @@ from typing import Awaitable, Callable, TypeVar
 import anthropic
 from pydantic import BaseModel, ValidationError
 
+from .report import write_text
 from .repo import TOOLS, Repo
 
 T = TypeVar("T", bound=BaseModel)
@@ -21,6 +23,29 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 USAGE_FIELDS = (
     "input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
 )
+
+
+def _replayable(content: list) -> tuple[list, bool]:
+    """Drop what the API says not to act on or echo after a mid-reply fallback."""
+    switches = [i for i, block in enumerate(content) if block.type == "fallback"]
+    if not switches:
+        return content, False
+    internal = {"thinking", "redacted_thinking", "tool_use", "server_tool_use"}
+    return [b for i, b in enumerate(content) if i > switches[-1] or b.type not in internal], True
+
+
+def _parse(content: list, switched: bool, output: type[T]) -> T:
+    texts = [block.text for block in content if block.type == "text"]
+    attempts = texts[-1:]
+    if switched:  # the second model may have continued the first one's JSON
+        attempts.append("".join(texts))
+    error = None
+    for text in attempts or [""]:
+        try:
+            return output.model_validate_json(text)
+        except ValidationError as exc:
+            error = exc
+    raise AgentError(f"output did not match {output.__name__}: {error}")
 
 
 def _jsonable(value):
@@ -58,11 +83,14 @@ class LLM:
         """Write a transcript so a person can review why an agent concluded what it did."""
         if self.sessions is None:
             return
-        self.sessions.mkdir(parents=True, exist_ok=True)
         slug = re.sub(r"[^A-Za-z0-9]+", "-", label).strip("-")[:60]
         path = self.sessions / f"{next(self._session_numbers):04d}-{slug}.json"
         record = {"label": label, "model": model, "system": system, "messages": messages}
-        path.write_text(json.dumps(record, indent=2, default=_jsonable), encoding="utf-8")
+        try:  # a transcript is a convenience; losing one must not lose the result
+            self.sessions.mkdir(parents=True, exist_ok=True)
+            write_text(path, json.dumps(record, indent=2, default=_jsonable))
+        except OSError as exc:
+            print(f"vulnscan: could not save transcript: {exc}", file=sys.stderr)
 
     async def _loop(self, model: str, system: list[str], messages: list[dict],
                     output: type[T], extra: dict) -> T:
@@ -73,7 +101,7 @@ class LLM:
         tool_choice = {"type": "auto"}
 
         for turn in range(1, self.max_turns + 1):
-            async with self.client.beta.messages.stream(
+            request = dict(
                 model=model,
                 max_tokens=64000,
                 system=blocks,
@@ -88,20 +116,20 @@ class LLM:
                 cache_control={"type": "ephemeral"},
                 betas=[FALLBACK_BETA],
                 fallbacks="default",
-            ) as stream:
-                response = await stream.get_final_message()
+            )
+            try:
+                async with self.client.beta.messages.stream(**request) as stream:
+                    response = await stream.get_final_message()
+            except ValueError as exc:  # the SDK could not parse what the model streamed
+                raise AgentError(f"unreadable response: {exc}") from exc
 
-            for name in USAGE_FIELDS:
-                self.usage[name] += getattr(response.usage, name, 0) or 0
-            reply = {"role": "assistant", "content": response.content}
+            self._count(response.usage)
+            content, switched = _replayable(response.content)
+            reply = {"role": "assistant", "content": content}
 
             if response.stop_reason == "end_turn":
                 messages.append(reply)
-                text = next((b.text for b in reversed(response.content) if b.type == "text"), "")
-                try:
-                    return output.model_validate_json(text)
-                except ValidationError as exc:
-                    raise AgentError(f"output did not match {output.__name__}: {exc}") from exc
+                return _parse(content, switched, output)
 
             if response.stop_reason != "tool_use":
                 detail = ""
@@ -111,9 +139,11 @@ class LLM:
 
             messages.append(reply)
             results: list[dict] = []
-            for block in response.content:
+            for block in content:
                 if block.type == "tool_use":
                     results.append(await self._call(block, extra))
+            if not results:
+                raise AgentError("stopped for tool use without a usable tool call")
             if turn == self.max_turns - 1:
                 results.append({
                     "type": "text",
@@ -123,6 +153,13 @@ class LLM:
             messages.append({"role": "user", "content": results})
 
         raise AgentError(f"no final answer within {self.max_turns} turns")
+
+    def _count(self, usage) -> None:
+        # With a fallback, the top-level numbers cover only the attempt that
+        # answered; `iterations` has every attempt.
+        for attempt in getattr(usage, "iterations", None) or [usage]:
+            for name in USAGE_FIELDS:
+                self.usage[name] += getattr(attempt, name, 0) or 0
 
     async def _call(self, block, extra: dict) -> dict:
         result = {"type": "tool_result", "tool_use_id": block.id}

@@ -76,7 +76,8 @@ class Judgement(BaseModel):
 class Reproduction(BaseModel):
     """What the harness itself observed, not what the agent reported."""
 
-    status: Literal["reproduced", "not_reproduced", "flaky", "failed_control", "rejected_by_judge"]
+    status: Literal["reproduced", "not_reproduced", "flaky", "failed_control", "inconclusive",
+                    "rejected_by_judge"]
     interpreter: str = ""
     script: str = ""
     output: str = ""
@@ -116,5 +117,6 @@ class ScanResult(BaseModel):
     findings: list[Finding] = Field(default_factory=list)
     chains: list[Chain] = Field(default_factory=list)
     failures: list[str] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)  # files the agents never saw
     unscanned_tasks: list[HuntTask] = Field(default_factory=list)
     usage: dict[str, int] = Field(default_factory=dict)

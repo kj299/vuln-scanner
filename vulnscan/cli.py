@@ -5,7 +5,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import os
+import re
+import secrets
 import sys
+import tempfile
+import time
+import traceback
 from pathlib import Path
 
 import anthropic
@@ -22,6 +28,23 @@ def _positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return number
+
+
+def _printable(text: str) -> str:
+    """File names and model output may carry terminal escape sequences."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "?", text)
+
+
+def _planted_link(out: str, root: Path) -> Path | None:
+    """A symlink, shipped by the scanned repository, that reports would be written through."""
+    path = Path(os.path.abspath(out))
+    for part in (path, *path.parents):
+        if part.is_symlink() and part.parent.resolve().is_relative_to(root):
+            return part
+    for name in ("report.json", "report.md", "sessions"):
+        if (path / name).is_symlink():
+            return path / name
+    return None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -53,14 +76,20 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if not args.dry_run and (link := _planted_link(args.out, Path(args.repo).resolve())):
+        print(_printable(f"vulnscan: refusing to write through the symlink {link}"), file=sys.stderr)
+        return 2
     try:
-        repo = Repo(args.repo)
+        # Reports and transcripts from an earlier run are not part of the target.
+        repo = Repo(args.repo, exclude=(args.out,))
     except NotADirectoryError as exc:
         print(f"vulnscan: {exc}", file=sys.stderr)
         return 2
     if args.dry_run:
-        print("\n".join(repo.files))
+        print(_printable("\n".join(repo.files)))
         print(f"{len(repo.files)} files", file=sys.stderr)
+        for entry in repo.skipped:
+            print(_printable(f"not scanned: {entry}"), file=sys.stderr)
         return 0
     if not repo.files:
         print("vulnscan: no readable source files", file=sys.stderr)
@@ -71,7 +100,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeDecodeError) as exc:
         print(f"vulnscan: cannot read --context: {exc}", file=sys.stderr)
         return 2
-    sessions = None if args.no_sessions else Path(args.out, "sessions")
+    try:  # find out now, not after paying for a scan whose report cannot be saved
+        Path(args.out).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=args.out):
+            pass
+    except OSError as exc:
+        print(f"vulnscan: cannot write to --out: {exc}", file=sys.stderr)
+        return 2
+    run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+    sessions = None if args.no_sessions else Path(args.out, "sessions", run_id)
 
     sandbox = None
     if args.sandbox:
@@ -83,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     def log(message: str) -> None:
-        print(message, file=sys.stderr)
+        print(_printable(message), file=sys.stderr)
 
     config = Config(
         model=args.model, validator_model=args.validator_model or args.model,
@@ -105,17 +142,25 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run())
     except KeyboardInterrupt:
         status = 130
-    except (AgentError, anthropic.AnthropicError, TypeError) as exc:
+    except (AgentError, anthropic.AnthropicError) as exc:
+        print(_printable(f"vulnscan: {exc}"), file=sys.stderr)
+        status = 2
+    except Exception as exc:  # a crash must not exit 1, which means "confirmed findings"
         # The SDK raises TypeError when it finds no credentials.
-        if isinstance(exc, TypeError) and "authentication" not in str(exc):
-            raise
-        print(f"vulnscan: {exc}", file=sys.stderr)
+        if isinstance(exc, TypeError) and "authentication" in str(exc):
+            print(f"vulnscan: {exc}", file=sys.stderr)
+        else:
+            traceback.print_exc()
         status = 2
     finally:
         # Keep whatever was found (and paid for), even if the scan stopped early.
         if scanner and scanner.result.recon:
-            report.write(scanner.result, Path(args.out))
-            log(f"report written to {args.out}/")
+            try:
+                report.write(scanner.result, Path(args.out))
+                log(f"report written to {args.out}/")
+            except OSError as exc:
+                log(f"vulnscan: could not write the report: {exc}")
+                status = 2
     if status:
         return status
     result = scanner.result
