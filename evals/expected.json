@@ -1,0 +1,54 @@
+{
+  "vulnerable": [
+    {
+      "name": "SQL injection",
+      "file": "app.py",
+      "lines": [
+        12,
+        13
+      ]
+    },
+    {
+      "name": "command injection",
+      "file": "app.py",
+      "lines": [
+        20,
+        21
+      ]
+    },
+    {
+      "name": "path traversal",
+      "file": "app.py",
+      "lines": [
+        28,
+        30
+      ]
+    }
+  ],
+  "safe": [
+    {
+      "name": "parameterized query",
+      "file": "app.py",
+      "lines": [
+        16,
+        17
+      ]
+    },
+    {
+      "name": "quoted shell argument",
+      "file": "app.py",
+      "lines": [
+        24,
+        25
+      ]
+    },
+    {
+      "name": "contained path",
+      "file": "app.py",
+      "lines": [
+        33,
+        38
+      ]
+    }
+  ]
+}
