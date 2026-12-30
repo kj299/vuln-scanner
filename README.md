@@ -27,6 +27,69 @@ The post publishes no code or prompts, so those here are original. Also drawn on
 | Chain | Combines confirmed findings into attack paths |
 | Report | `report.md` for people, `report.json` with everything including rejections |
 
+## API keys
+
+vulnscan runs on Claude, so **it needs Anthropic access only**. It has no OpenAI support
+yet: setting an OpenAI key changes nothing about a scan.
+
+### Anthropic (required)
+
+Use one of these two.
+
+**Sign in with your browser.** This creates no key to store. It needs the
+[`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart):
+
+```bash
+ant auth login
+```
+
+**Or use an API key.** Create one at
+<https://platform.claude.com/keys/api-keys>, then set it in the terminal you will run
+vulnscan from.
+
+macOS and Linux (run this, paste the key, press Enter; it is not shown or saved in your
+shell history):
+
+```bash
+read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+```
+
+Windows PowerShell 7.1 or later:
+
+```powershell
+$env:ANTHROPIC_API_KEY = Read-Host -MaskInput
+```
+
+A key set this way takes priority over the browser sign-in. API usage is billed to your
+Claude Console account.
+
+### OpenAI (not used by vulnscan)
+
+Only for other tools that need it. Create a key at <https://platform.openai.com/api-keys>,
+then set it the same way.
+
+macOS and Linux:
+
+```bash
+read -rs OPENAI_API_KEY && export OPENAI_API_KEY
+```
+
+Windows PowerShell 7.1 or later:
+
+```powershell
+$env:OPENAI_API_KEY = Read-Host -MaskInput
+```
+
+### Keeping keys
+
+- A variable set as above lasts until you close that terminal. To keep it, add an
+  `export NAME=value` line to `~/.zshrc` or `~/.bashrc`. That stores the key in plain text,
+  so keep the file private.
+- vulnscan reads environment variables, not `.env` files.
+- Never commit a key or paste one into a chat or an issue. If one leaks, revoke it on the
+  page where you created it.
+- Your keys are not passed into `--sandbox` containers.
+
 ## Use
 
 Requires Python 3.11+.
@@ -35,9 +98,7 @@ Requires Python 3.11+.
 pip install -e .
 ```
 
-```bash
-export ANTHROPIC_API_KEY=...   # or: ant auth login
-```
+Then give it access to the Claude API: see [API keys](#api-keys).
 
 See which files would be sent to the API, without calling it:
 
