@@ -1,0 +1,234 @@
+"""Recon -> (hunt -> validate -> dedupe -> trace -> gapfill/variants) x rounds -> chain."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+from dataclasses import dataclass
+from typing import Callable
+
+import anthropic
+
+from . import prompts
+from .llm import LLM, AgentError
+from .models import (
+    SEVERITY_ORDER, Candidate, Chains, DuplicateGroups, Finding, HuntResult, HuntTask, Recon,
+    ScanResult, Trace, Verdict,
+)
+
+DEFAULT_MODEL = "claude-opus-5-6"
+# Errors that every later call would hit too, so the scan stops instead of skipping.
+FATAL = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError)
+
+
+@dataclass
+class Config:
+    model: str = DEFAULT_MODEL
+    validator_model: str = DEFAULT_MODEL
+    concurrency: int = 8
+    rounds: int = 2
+    max_tasks: int = 30
+    notes: str = ""  # operator knowledge: deployment, prior bugs, focus areas
+
+
+class Scanner:
+    def __init__(self, llm: LLM, config: Config, log: Callable[[str], None] = lambda _: None):
+        self.llm = llm
+        self.config = config
+        self.log = log
+        self.result = ScanResult(repository=str(llm.repo.root))
+        self._limit = asyncio.Semaphore(config.concurrency)
+        self._notes = []
+        if config.notes.strip():
+            self._notes = ["Notes from the repository owner about deployment, history and "
+                           "priorities:\n" + config.notes.strip()]
+        self._shared = [prompts.SHARED, *self._notes]
+
+    async def _agent(self, label, role, prompt, output, model=None):
+        """Run one agent; a failure is recorded as a coverage gap and returns None."""
+        async with self._limit:
+            self.log(f"  {label}")
+            try:
+                return await self.llm.run(
+                    model=model or self.config.model,
+                    system=[*self._shared, role],
+                    prompt=prompt,
+                    output=output,
+                    label=label,
+                )
+            except FATAL:
+                raise
+            except (AgentError, anthropic.APIError) as exc:
+                self.result.failures.append(f"{label}: {exc}")
+                self.log(f"  FAILED {label}: {exc}")
+                return None
+
+    async def scan(self) -> ScanResult:
+        try:
+            await self._scan()
+            self.result.complete = True
+        finally:
+            self.result.usage = dict(self.llm.usage)
+        return self.result
+
+    async def _scan(self) -> None:
+        self.log("recon")
+        recon = await self._agent(
+            "recon", prompts.RECON,
+            "Files in the repository:\n" + self.llm.repo.list_files("*"), Recon,
+        )
+        if recon is None:
+            raise AgentError("reconnaissance failed: " + self.result.failures[-1])
+        self.result.recon = recon
+        architecture = recon.model_dump(exclude={"tasks"})
+        self._shared = [prompts.SHARED, *self._notes, "Architecture notes from reconnaissance:\n"
+                        + json.dumps(architecture, indent=2)]
+
+        if not recon.tasks:
+            self.result.failures.append("recon: produced no hunt tasks, so nothing was examined")
+        queue = list(recon.tasks)
+        seen: set[tuple[str, str]] = set()
+        budget = self.config.max_tasks
+        for round_number in range(1, self.config.rounds + 1):
+            pending = {}
+            for task in queue:
+                if self._key(task) not in seen:
+                    pending.setdefault(self._key(task), task)
+            # Hold budget back so later rounds can fill gaps and chase variants.
+            share = math.ceil(budget / (self.config.rounds - round_number + 1))
+            tasks, queue = list(pending.values())[:share], list(pending.values())[share:]
+            if not tasks:
+                continue
+            seen.update(self._key(t) for t in tasks)
+            budget -= len(tasks)
+
+            self.log(f"round {round_number}: {len(tasks)} hunt tasks")
+            fresh, gaps = await self._hunt(tasks)
+            await self._validate(fresh)
+            confirmed = await self._dedupe([f for f in fresh if f.verdict
+                                            and f.verdict.verdict == "confirmed"])
+            await self._trace(confirmed)
+            # New leads first, then whatever did not fit in this round.
+            queue = [self._variant_task(f) for f in confirmed
+                     if f.trace and f.trace.reachable == "yes"] + gaps + queue
+        self.result.unscanned_tasks = list(
+            {self._key(t): t for t in queue if self._key(t) not in seen}.values())
+        await self._chain()
+
+    @staticmethod
+    def _key(task: HuntTask) -> tuple[str, str]:
+        return task.attack_class.lower(), task.scope.lower()
+
+    async def _chain(self) -> None:
+        confirmed = [f for f in self.result.findings
+                     if f.duplicate_of is None and f.verdict and f.verdict.verdict == "confirmed"]
+        if len(confirmed) < 2:
+            return
+        self.log("chain analysis")
+        summaries = [
+            {"id": f.id, "severity": f.severity,
+             "reachable": f.trace.reachable if f.trace else "unknown",
+             **f.candidate.model_dump(
+                 include={"title", "attack_class", "file", "line", "description"})}
+            for f in confirmed
+        ]
+        answer = await self._agent(
+            "chain", prompts.CHAIN, json.dumps(summaries, indent=2), Chains)
+        if answer:
+            known = {f.id for f in confirmed}
+            self.result.chains = [
+                c for c in answer.chains
+                if len(set(c.finding_ids)) >= 2 and set(c.finding_ids) <= known
+            ]
+
+    async def _hunt(self, tasks: list[HuntTask]) -> tuple[list[Finding], list[HuntTask]]:
+        results = await asyncio.gather(*(
+            self._agent(
+                f"hunt {t.attack_class} @ {t.scope}", prompts.HUNT,
+                f"Attack class: {t.attack_class}\nScope: {t.scope}\nWhy: {t.rationale}",
+                HuntResult,
+            )
+            for t in tasks
+        ))
+        known = {self._location(f.candidate) for f in self.result.findings}
+        fresh: list[Finding] = []
+        gaps: list[HuntTask] = []
+        for hunt in filter(None, results):
+            gaps.extend(hunt.uncovered)
+            for candidate in hunt.findings:
+                location = self._location(candidate)
+                if location in known:  # exact repeat; not worth a validator call
+                    continue
+                known.add(location)
+                finding = Finding(id=f"F{len(self.result.findings) + 1:03d}", candidate=candidate)
+                self.result.findings.append(finding)
+                fresh.append(finding)
+        return fresh, gaps
+
+    @staticmethod
+    def _location(c: Candidate) -> tuple[str, int, str]:
+        return c.file, c.line, c.attack_class.lower()
+
+    async def _validate(self, findings: list[Finding]) -> None:
+        async def one(finding: Finding) -> None:
+            # The hunter's severity and confidence are withheld so they cannot anchor.
+            claim = finding.candidate.model_dump(
+                include={"title", "attack_class", "file", "line", "description",
+                         "evidence", "proof_of_concept"})
+            finding.verdict = await self._agent(
+                f"validate {finding.id}", prompts.VALIDATE, json.dumps(claim, indent=2),
+                Verdict, model=self.config.validator_model,
+            )
+
+        await asyncio.gather(*(one(f) for f in findings))
+
+    async def _dedupe(self, fresh: list[Finding]) -> list[Finding]:
+        """Mark duplicates among confirmed findings; return the new unique ones."""
+        canonical = [f for f in self.result.findings
+                     if f not in fresh and f.duplicate_of is None
+                     and f.verdict and f.verdict.verdict == "confirmed"]
+        if not fresh or len(canonical) + len(fresh) < 2:
+            return fresh
+        summaries = [
+            {"id": f.id, **f.candidate.model_dump(
+                include={"title", "attack_class", "file", "line", "description"})}
+            for f in canonical + fresh
+        ]
+        answer = await self._agent(
+            "dedupe", prompts.DEDUPE, json.dumps(summaries, indent=2), DuplicateGroups)
+        if answer is None:
+            return fresh
+
+        by_id = {f.id: f for f in canonical + fresh}
+        for group in answer.groups:
+            members = [by_id.pop(i) for i in group if i in by_id]  # ignore unknown ids
+            if len(members) < 2:
+                continue
+            # An already-reported finding stays primary; otherwise the most severe.
+            keep = min(members, key=lambda f: (f not in canonical, SEVERITY_ORDER[f.severity]))
+            for other in members:
+                if other is not keep and other in fresh:
+                    other.duplicate_of = keep.id
+        return [f for f in fresh if f.duplicate_of is None]
+
+    async def _trace(self, findings: list[Finding]) -> None:
+        async def one(finding: Finding) -> None:
+            finding.trace = await self._agent(
+                f"trace {finding.id}", prompts.TRACE,
+                finding.candidate.model_dump_json(
+                    include={"title", "attack_class", "file", "line", "description"}),
+                Trace,
+            )
+
+        await asyncio.gather(*(one(f) for f in findings))
+
+    @staticmethod
+    def _variant_task(finding: Finding) -> HuntTask:
+        c = finding.candidate
+        return HuntTask(
+            attack_class=c.attack_class,
+            scope=f"variants of '{c.title}' ({c.file}:{c.line}) elsewhere in the repository",
+            rationale="A reachable instance was confirmed; the same mistake may recur. "
+                      "Do not report the original again.",
+        )

@@ -1,0 +1,28 @@
+"""Score a report.json against the planted bugs: python evals/score.py vulnscan-out/report.json"""
+
+import json
+import sys
+from pathlib import Path
+
+
+def score(report: dict, expected: dict) -> dict:
+    confirmed = [f["candidate"] for f in report["findings"]
+                 if f["verdict"] and f["verdict"]["verdict"] == "confirmed"]
+
+    def hits(entry):
+        low, high = entry["lines"]
+        return [c for c in confirmed if c["file"] == entry["file"] and low <= c["line"] <= high]
+
+    return {
+        "found": [e["name"] for e in expected["vulnerable"] if hits(e)],
+        "missed": [e["name"] for e in expected["vulnerable"] if not hits(e)],
+        "false_positives": [e["name"] for e in expected["safe"] if hits(e)],
+        # Confirmed somewhere else: read these by hand, they may be real.
+        "unplanned": [f"{c['file']}:{c['line']} {c['title']}" for c in confirmed
+                      if not any(c in hits(e) for e in expected["vulnerable"] + expected["safe"])],
+    }
+
+
+if __name__ == "__main__":
+    expected = json.loads(Path(__file__).with_name("expected.json").read_text())
+    print(json.dumps(score(json.loads(Path(sys.argv[1]).read_text()), expected), indent=2))
