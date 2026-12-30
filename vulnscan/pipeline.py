@@ -1,4 +1,5 @@
-"""Recon -> (hunt -> validate -> dedupe -> trace -> gapfill/variants) x rounds -> chain."""
+"""Recon -> (hunt -> validate -> dedupe -> trace -> reproduce -> gapfill/variants)
+x rounds -> chain. Reproduce runs only when a sandbox is given."""
 
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ from . import prompts
 from .llm import LLM, AgentError
 from .models import (
     SEVERITY_ORDER, Candidate, Chains, DuplicateGroups, Finding, HuntResult, HuntTask, Recon,
-    ScanResult, Trace, Verdict,
+    Judgement, PocReport, Reproduction, ScanResult, Trace, Verdict,
 )
+from .sandbox import Sandbox, SandboxError
 
 DEFAULT_MODEL = "claude-opus-5-6"
 # Errors that every later call would hit too, so the scan stops instead of skipping.
@@ -29,11 +31,14 @@ class Config:
     concurrency: int = 8
     rounds: int = 2
     max_tasks: int = 30
+    replays: int = 3  # sandbox runs a proof of concept must pass
     notes: str = ""  # operator knowledge: deployment, prior bugs, focus areas
 
 
 class Scanner:
-    def __init__(self, llm: LLM, config: Config, log: Callable[[str], None] = lambda _: None):
+    def __init__(self, llm: LLM, config: Config, log: Callable[[str], None] = lambda _: None,
+                 sandbox: Sandbox | None = None):
+        self.sandbox = sandbox
         self.llm = llm
         self.config = config
         self.log = log
@@ -45,7 +50,7 @@ class Scanner:
                            "priorities:\n" + config.notes.strip()]
         self._shared = [prompts.SHARED, *self._notes]
 
-    async def _agent(self, label, role, prompt, output, model=None):
+    async def _agent(self, label, role, prompt, output, model=None, **options):
         """Run one agent; a failure is recorded as a coverage gap and returns None."""
         async with self._limit:
             self.log(f"  {label}")
@@ -56,6 +61,7 @@ class Scanner:
                     prompt=prompt,
                     output=output,
                     label=label,
+                    **options,
                 )
             except FATAL:
                 raise
@@ -109,6 +115,7 @@ class Scanner:
             confirmed = await self._dedupe([f for f in fresh if f.verdict
                                             and f.verdict.verdict == "confirmed"])
             await self._trace(confirmed)
+            await self._reproduce(confirmed)
             # New leads first, then whatever did not fit in this round.
             queue = [self._variant_task(f) for f in confirmed
                      if f.trace and f.trace.reachable == "yes"] + gaps + queue
@@ -222,6 +229,82 @@ class Scanner:
             )
 
         await asyncio.gather(*(one(f) for f in findings))
+
+    async def _reproduce(self, findings: list[Finding]) -> None:
+        if self.sandbox is None:
+            return
+
+        async def one(finding: Finding) -> None:
+            try:
+                finding.reproduction = await self._prove(finding)
+            except SandboxError as exc:
+                self.result.failures.append(f"reproduce {finding.id}: {exc}")
+                self.log(f"  FAILED reproduce {finding.id}: {exc}")
+
+        await asyncio.gather(*(one(f) for f in findings))
+
+    async def _prove(self, finding: Finding) -> Reproduction | None:
+        claim = finding.candidate.model_dump_json(
+            include={"title", "attack_class", "file", "line", "description", "proof_of_concept"})
+
+        broken: list[SandboxError] = []
+
+        async def run_poc(interpreter: str, script: str) -> str:
+            try:
+                return (await self.sandbox.run(interpreter, script)).describe()
+            except SandboxError as exc:
+                broken.append(exc)
+                raise
+
+        tool = {
+            "name": "run_poc",
+            "description": "Run a script in a fresh offline container and see its output.",
+            "strict": True,
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "interpreter": {"type": "string", "enum": ["python3", "sh"]},
+                    "script": {"type": "string"},
+                },
+                "required": ["interpreter", "script"],
+                "additionalProperties": False,
+            },
+        }
+        report = await self._agent(
+            f"reproduce {finding.id}", prompts.REPRODUCE, claim, PocReport,
+            extra_tools={"run_poc": (tool, run_poc)})
+        if report is None:
+            return None
+        if report.status != "reproduced":
+            if broken:  # a broken sandbox is not evidence against the finding
+                raise broken[0]
+            return Reproduction(status="not_reproduced", reason=report.explanation)
+
+        # The agent's word is not evidence: replay, run the control, then judge.
+        proof = {"interpreter": report.interpreter, "script": report.script}
+        output = ""
+        for attempt in range(1, self.config.replays + 1):
+            run = await self.sandbox.run(report.interpreter, report.script)
+            output = run.describe()
+            if not run.succeeded:
+                return Reproduction(
+                    status="flaky" if attempt > 1 else "not_reproduced", output=output,
+                    reason=f"replay {attempt} of {self.config.replays} failed", **proof)
+        control = await self.sandbox.run(
+            report.interpreter, report.script, hide=finding.candidate.file)
+        if control.succeeded:
+            return Reproduction(
+                status="failed_control", output=control.describe(),
+                reason=f"it still succeeds with {finding.candidate.file} emptied", **proof)
+        judgement = await self._agent(
+            f"judge {finding.id}", prompts.JUDGE,
+            json.dumps({"claim": json.loads(claim), **proof, "output": output}, indent=2),
+            Judgement, model=self.config.validator_model)
+        if judgement is None:
+            return None
+        return Reproduction(
+            status="reproduced" if judgement.genuine else "rejected_by_judge",
+            output=output, reason=judgement.reason, **proof)
 
     @staticmethod
     def _variant_task(finding: Finding) -> HuntTask:

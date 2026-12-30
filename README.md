@@ -10,6 +10,8 @@ The post publishes no code or prompts, so those here are original. Also drawn on
   operator hints, per-step transcripts, severity tied to real deployment, human review.
 - [Unit 42: AI software security risks](https://unit42.paloaltonetworks.com/ai-software-security-risks/):
   chaining findings into attack paths.
+- [Chainguard's harness](https://www.chainguard.dev/unchained/how-chainguards-frontier-ai-harness-keeps-your-code-safe):
+  replaying proofs in an isolated sandbox.
 
 ## Pipeline
 
@@ -20,6 +22,7 @@ The post publishes no code or prompts, so those here are original. Also drawn on
 | Validate | A second agent tries to disprove each finding; it cannot add findings |
 | Dedupe | Groups findings that one fix would resolve |
 | Trace | Decides whether outside input can reach each confirmed finding |
+| Reproduce | With `--sandbox`, runs a proof of concept in an offline container |
 | Gapfill and variants | Queues under-covered areas and look-alikes for the next round |
 | Chain | Combines confirmed findings into attack paths |
 | Report | `report.md` for people, `report.json` with everything including rejections |
@@ -58,6 +61,37 @@ vulnscan path/to/repo --context notes.md
 Each agent's transcript is saved under `vulnscan-out/sessions/` so you can check why it
 reached a conclusion. These files contain your source code; `--no-sessions` turns them off.
 
+## Reproducing findings
+
+With `--sandbox`, an agent writes a script for each confirmed finding and runs it in a
+container. A finding is marked **reproduced** only if the harness itself sees that:
+
+1. the script succeeds on every replay (`--replays`, default 3), each in a fresh container;
+2. it fails once the cited source file is emptied, so it depends on that code;
+3. a separate judge agent agrees it exercises the target instead of faking the effect.
+
+Needs Docker and a local image. The default has only Python:
+
+```bash
+docker pull python:3.13-slim
+```
+
+```bash
+vulnscan path/to/repo --sandbox
+```
+
+The sandbox is offline, so dependencies must already be in the image. Build one that has
+them and pass `--sandbox-image`. Files under vendored or build directories are not copied
+in.
+
+Each container has no network, no capabilities, an unprivileged user, a read-only
+filesystem, and limits on memory, processes, time and output. It still shares the host
+kernel: for code you do not trust, add `--sandbox-runtime runsc`
+([gVisor](https://gvisor.dev)) or run the whole scan in a disposable VM.
+
+Findings that could not be reproduced stay in the report, ranked below reproduced ones.
+Some real flaws cannot be shown in an offline container.
+
 Exit status: `0` nothing confirmed, `1` confirmed findings, `2` error, `3` nothing
 confirmed but some agents failed, `130` interrupted.
 
@@ -67,7 +101,8 @@ confirmed but some agents failed, `130` interrupted.
   keys, state files) are withheld, but secrets hard-coded in source are not detected.
 - **It costs money.** A scan makes many long model calls; there is no spend cap beyond
   `--max-tasks`, `--rounds` and `--max-turns`. The report shows token usage.
-- **Nothing in the target is executed.** Proofs of concept are written, not run.
+- **Nothing is executed unless you pass `--sandbox`.** Then model-written scripts run the
+  target's code in containers on your machine.
 - **Results need review.** An empty report does not mean the code is safe.
 - Only scan code you are authorized to test.
 - Requests opt in to the API's server-side refusal fallback, so another Claude model may
@@ -88,10 +123,8 @@ python evals/score.py vulnscan-out/report.json
 
 ## Not built yet
 
-- Reproducing each finding in an isolated sandbox with no network or credentials, and
-  reporting only what replays, as
-  [Chainguard's harness](https://www.chainguard.dev/unchained/how-chainguards-frontier-ai-harness-keeps-your-code-safe) does
-- Generating fixes and checking that the exploit fails against them
+- Generating fixes and checking that the proof fails against them
+- Building the sandbox image from the target automatically
 - Cross-repository tracing with a symbol index
 - Resuming an interrupted scan
 - SARIF output

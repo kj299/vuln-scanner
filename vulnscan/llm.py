@@ -8,7 +8,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import TypeVar
+from typing import Awaitable, Callable, TypeVar
 
 import anthropic
 from pydantic import BaseModel, ValidationError
@@ -44,11 +44,13 @@ class LLM:
         self._session_numbers = itertools.count(1)
 
     async def run(self, *, model: str, system: list[str], prompt: str, output: type[T],
-                  label: str = "agent") -> T:
+                  label: str = "agent",
+                  extra_tools: dict[str, tuple[dict, Callable[..., Awaitable[str]]]] | None = None,
+                  ) -> T:
         """Run one agent. `system` blocks are ordered shared-first so they cache across agents."""
         messages: list[dict] = [{"role": "user", "content": prompt}]
         try:
-            return await self._loop(model, system, messages, output)
+            return await self._loop(model, system, messages, output, extra_tools or {})
         finally:
             self._save(label, model, system, messages)
 
@@ -63,7 +65,7 @@ class LLM:
         path.write_text(json.dumps(record, indent=2, default=_jsonable), encoding="utf-8")
 
     async def _loop(self, model: str, system: list[str], messages: list[dict],
-                    output: type[T]) -> T:
+                    output: type[T], extra: dict) -> T:
         blocks = [{"type": "text", "text": text} for text in system]
         # Cache breakpoint after the shared blocks, before the role-specific one.
         if len(blocks) > 1:
@@ -76,7 +78,7 @@ class LLM:
                 max_tokens=64000,
                 system=blocks,
                 messages=messages,
-                tools=TOOLS,
+                tools=[*TOOLS, *(definition for definition, _ in extra.values())],
                 tool_choice=tool_choice,
                 thinking={"type": "adaptive"},
                 output_config={
@@ -111,7 +113,7 @@ class LLM:
             results: list[dict] = []
             for block in response.content:
                 if block.type == "tool_use":
-                    results.append(await self._call(block))
+                    results.append(await self._call(block, extra))
             if turn == self.max_turns - 1:
                 results.append({
                     "type": "text",
@@ -122,10 +124,14 @@ class LLM:
 
         raise AgentError(f"no final answer within {self.max_turns} turns")
 
-    async def _call(self, block) -> dict:
+    async def _call(self, block, extra: dict) -> dict:
         result = {"type": "tool_result", "tool_use_id": block.id}
         try:
-            result["content"] = await asyncio.to_thread(self.repo.run_tool, block.name, block.input)
+            if block.name in extra:
+                result["content"] = await extra[block.name][1](**block.input)
+            else:
+                result["content"] = await asyncio.to_thread(
+                    self.repo.run_tool, block.name, block.input)
         except Exception as exc:  # report bad arguments back to the model
             result["content"] = f"{type(exc).__name__}: {exc}"
             result["is_error"] = True

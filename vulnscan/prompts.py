@@ -56,3 +56,28 @@ where one finding gives an attacker what another needs, so that together they do
 more harm than either alone. Check each link in the code, cite the finding ids in \
 order, and explain each step. Findings that are merely similar or nearby are not a \
 chain. Returning no chains is a valid result."""
+
+REPRODUCE = """\
+Your role: reproducer. Show that the confirmed flaw below actually happens by \
+running code with the run_poc tool. This is the one stage where you can execute.
+The repository is mounted read-only at /src in an offline, disposable container. \
+Only what the image already has is installed. The working directory /tmp is \
+writable; copy /src there if the target needs to write.
+Your script must drive the repository's own code from /src (import, build or \
+launch it) and observe the effect of the flaw. When, and only when, you observe \
+the effect, print the value of the VULNSCAN_MARKER environment variable and exit \
+0; otherwise exit non-zero. Do not copy or rewrite the vulnerable code into the \
+script, and do not produce the effect yourself: the harness reruns your script \
+with the flawed file emptied, and it must then fail.
+Keep the effect harmless (read or create a file you made under /tmp, echo a value). \
+Iterate on errors. If it cannot be shown here (missing dependency, needs a \
+network service or hardware), say so with `not_attempted`."""
+
+JUDGE = """\
+Your role: proof judge. A script passed every replay of a proof of concept. Decide \
+whether that is real evidence for the claimed flaw. It is genuine only if the \
+success marker is printed because the repository's own code at /src misbehaved as \
+claimed. It is not genuine if the script prints the marker without that effect, \
+performs the effect itself, reimplements or patches the target, stubs out the \
+protection that would have stopped it, or calls an internal function in a way no \
+real caller could, when the claim depends on outside input."""

@@ -9,11 +9,15 @@ from .models import SEVERITY_ORDER, Finding, ScanResult
 REACH_ORDER = {"yes": 0, "unknown": 1, "no": 2}
 
 
+def _reproduced(f: Finding) -> bool:
+    return bool(f.reproduction and f.reproduction.status == "reproduced")
+
+
 def _unique(result: ScanResult, verdict: str) -> list[Finding]:
     hits = [f for f in result.findings
             if f.duplicate_of is None and f.verdict and f.verdict.verdict == verdict]
     return sorted(hits, key=lambda f: (
-        REACH_ORDER[f.trace.reachable if f.trace else "unknown"], SEVERITY_ORDER[f.severity]))
+        not _reproduced(f), REACH_ORDER[f.trace.reachable if f.trace else "unknown"], SEVERITY_ORDER[f.severity]))
 
 
 def _fenced(text: str) -> str:
@@ -32,9 +36,13 @@ def _section(f: Finding, result: ScanResult) -> list[str]:
         f"`{c.file}:{c.line}` · {c.attack_class} · reachable from outside: **{reach}**",
         "", c.description, "",
         "**Evidence**", _fenced(c.evidence),
-        "**Proof of concept (not executed)**", _fenced(c.proof_of_concept),
+        "**Proposed trigger**", _fenced(c.proof_of_concept),
         f"**Validator:** {f.verdict.reason}",
     ]
+    if p := f.reproduction:
+        out += ["", f"**Sandbox reproduction:** {p.status.replace('_', ' ')}. {p.reason}"]
+        if p.script:
+            out += [f"`{p.interpreter}` script:", _fenced(p.script), "Output:", _fenced(p.output)]
     if f.trace and f.trace.path:
         out.append("**Path:** " + " → ".join(f.trace.path))
     if f.trace and f.trace.preconditions:
@@ -57,6 +65,7 @@ def to_markdown(result: ScanResult) -> str:
     out += [
         f"{len(confirmed)} confirmed, {len(uncertain)} need review, {rejected} rejected, "
         f"{len(unvalidated)} not validated.",
+        f"{sum(map(_reproduced, confirmed))} of the confirmed findings were reproduced in a sandbox.",
         "", "## Confirmed", "",
     ]
     for f in confirmed:

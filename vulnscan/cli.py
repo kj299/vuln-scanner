@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from . import report
 from .llm import LLM, AgentError
 from .pipeline import DEFAULT_MODEL, Config, Scanner
 from .repo import Repo
+from .sandbox import DEFAULT_IMAGE, Sandbox, SandboxError
 
 
 def _positive(value: str) -> int:
@@ -33,6 +35,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rounds", type=_positive, default=2, help="hunt rounds (default: %(default)s)")
     p.add_argument("--max-tasks", type=_positive, default=30, help="hunt task cap (default: %(default)s)")
     p.add_argument("--max-turns", type=_positive, default=30, help="turns per agent (default: %(default)s)")
+    p.add_argument("--sandbox", action="store_true",
+                   help="reproduce confirmed findings by running code in offline containers")
+    p.add_argument("--sandbox-image", default=DEFAULT_IMAGE,
+                   help="image holding the target's dependencies (default: %(default)s)")
+    p.add_argument("--sandbox-runtime", help="container runtime, e.g. runsc for gVisor")
+    p.add_argument("--sandbox-timeout", type=_positive, default=60,
+                   help="seconds per run (default: %(default)s)")
+    p.add_argument("--replays", type=_positive, default=3,
+                   help="runs a proof must pass (default: %(default)s)")
     p.add_argument("--context", type=Path, metavar="FILE",
                    help="notes for the agents: deployment, past bugs, areas to focus on")
     p.add_argument("--no-sessions", action="store_true", help="do not save agent transcripts")
@@ -62,21 +73,32 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     sessions = None if args.no_sessions else Path(args.out, "sessions")
 
+    sandbox = None
+    if args.sandbox:
+        sandbox = Sandbox(repo, args.sandbox_image, args.sandbox_runtime, args.sandbox_timeout)
+        try:
+            sandbox.check()
+        except SandboxError as exc:
+            print(f"vulnscan: {exc}", file=sys.stderr)
+            return 2
+
     def log(message: str) -> None:
         print(message, file=sys.stderr)
 
     config = Config(
         model=args.model, validator_model=args.validator_model or args.model,
         concurrency=args.concurrency, rounds=args.rounds, max_tasks=args.max_tasks,
-        notes=notes,
+        notes=notes, replays=args.replays,
     )
     scanner = None
 
     async def run():
         nonlocal scanner
-        async with anthropic.AsyncAnthropic(max_retries=5) as client:
-            scanner = Scanner(LLM(client, repo, args.effort, args.max_turns, sessions), config, log)
-            await scanner.scan()
+        with sandbox or contextlib.nullcontext():
+            async with anthropic.AsyncAnthropic(max_retries=5) as client:
+                llm = LLM(client, repo, args.effort, args.max_turns, sessions)
+                scanner = Scanner(llm, config, log, sandbox)
+                await scanner.scan()
 
     status = 0
     try:

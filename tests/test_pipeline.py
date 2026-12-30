@@ -21,7 +21,7 @@ class FakeLLM:
         self.repo, self.failing, self.usage = repo, failing, Counter()
         self.calls = []
 
-    async def run(self, *, model, system, prompt, output, label="agent"):
+    async def run(self, *, model, system, prompt, output, label="agent", extra_tools=None):
         self.systems = system
         role = system[-1]
         self.calls.append((role, prompt))

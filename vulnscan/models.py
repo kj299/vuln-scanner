@@ -61,6 +61,28 @@ class Trace(BaseModel):
     preconditions: str
 
 
+class PocReport(BaseModel):
+    status: Literal["reproduced", "not_reproduced", "not_attempted"]
+    interpreter: Literal["python3", "sh"]
+    script: str
+    explanation: str
+
+
+class Judgement(BaseModel):
+    genuine: bool
+    reason: str
+
+
+class Reproduction(BaseModel):
+    """What the harness itself observed, not what the agent reported."""
+
+    status: Literal["reproduced", "not_reproduced", "flaky", "failed_control", "rejected_by_judge"]
+    interpreter: str = ""
+    script: str = ""
+    output: str = ""
+    reason: str = ""
+
+
 class Chain(BaseModel):
     title: str
     finding_ids: list[str]
@@ -79,6 +101,7 @@ class Finding(BaseModel):
     candidate: Candidate
     verdict: Verdict | None = None
     trace: Trace | None = None
+    reproduction: Reproduction | None = None
     duplicate_of: str | None = None
 
     @property
