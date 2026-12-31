@@ -61,6 +61,14 @@ Windows PowerShell:
 $env:ANTHROPIC_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
 ```
 
+Some Windows consoles cut off text pasted at a hidden prompt. This prints how many
+characters were stored, not the key. If it is far shorter than your key, run the command
+again and paste with a right-click instead of Ctrl+V:
+
+```powershell
+$env:ANTHROPIC_API_KEY.Length
+```
+
 A key set this way takes priority over the browser sign-in. API usage is billed to your
 Claude Console account.
 
@@ -80,11 +88,15 @@ Windows PowerShell:
 $env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
 ```
 
+Check it the same way, with `$env:OPENAI_API_KEY.Length`.
+
 ### Keeping keys
 
-- A variable set as above lasts until you close that terminal. To keep it, add an
-  `export NAME=value` line to `~/.zshrc` or `~/.bashrc`. That stores the key in plain text,
-  so keep the file private.
+- A variable set as above lasts until you close that terminal, so run vulnscan in the same
+  one. To keep it on macOS or Linux, add an `export NAME=value` line to `~/.zshrc` or
+  `~/.bashrc`. On Windows, set it as above and then run
+  `[Environment]::SetEnvironmentVariable('NAME', $env:NAME, 'User')` with the variable's
+  name in both places. Either way the key is stored in plain text under your account.
 - vulnscan reads environment variables, not `.env` files.
 - Never commit a key or paste one into a chat or an issue. If one leaks, revoke it on the
   page where you created it.
@@ -112,7 +124,9 @@ python -m venv "$HOME\vs"
 ```
 
 Then run vulnscan as `& "$HOME\vs\Scripts\vulnscan.exe"` wherever this README says
-`vulnscan`. The tests run on Linux only, so report anything that misbehaves on Windows.
+`vulnscan`. So far vulnscan has only been tested on Linux.
+
+After pulling a new version, run the install command again in case the dependencies changed.
 
 Then give it access to a model provider: see [API keys](#api-keys).
 
