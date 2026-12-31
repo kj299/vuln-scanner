@@ -27,5 +27,7 @@ def score(report: dict, expected: dict) -> dict:
 
 
 if __name__ == "__main__":
-    expected = json.loads(Path(__file__).with_name("expected.json").read_text())
-    print(json.dumps(score(json.loads(Path(sys.argv[1]).read_text()), expected), indent=2))
+    expected = json.loads(Path(__file__).with_name("expected.json").read_text(encoding="utf-8"))
+    # Say the encoding: Windows would otherwise guess one that cannot read model output.
+    report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    print(json.dumps(score(report, expected), indent=2))

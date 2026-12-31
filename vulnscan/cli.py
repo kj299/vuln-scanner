@@ -85,6 +85,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Redirected output on Windows cannot encode every file name; escape what it cannot.
+    sys.stdout.reconfigure(errors="backslashreplace")
     args = parser().parse_args(argv)
     args.model = args.model or DEFAULT_MODELS[args.provider]
     for model in (args.model, args.validator_model or ""):

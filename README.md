@@ -55,10 +55,18 @@ shell history):
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 ```
 
-Windows PowerShell 7.1 or later:
+Windows PowerShell:
 
 ```powershell
-$env:ANTHROPIC_API_KEY = Read-Host -MaskInput
+$env:ANTHROPIC_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
+```
+
+Some Windows consoles cut off text pasted at a hidden prompt. This prints how many
+characters were stored, not the key. If it is far shorter than your key, run the command
+again and paste with a right-click instead of Ctrl+V:
+
+```powershell
+$env:ANTHROPIC_API_KEY.Length
 ```
 
 A key set this way takes priority over the browser sign-in. API usage is billed to your
@@ -74,17 +82,21 @@ macOS and Linux:
 read -rs OPENAI_API_KEY && export OPENAI_API_KEY
 ```
 
-Windows PowerShell 7.1 or later:
+Windows PowerShell:
 
 ```powershell
-$env:OPENAI_API_KEY = Read-Host -MaskInput
+$env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
 ```
+
+Check it the same way, with `$env:OPENAI_API_KEY.Length`.
 
 ### Keeping keys
 
-- A variable set as above lasts until you close that terminal. To keep it, add an
-  `export NAME=value` line to `~/.zshrc` or `~/.bashrc`. That stores the key in plain text,
-  so keep the file private.
+- A variable set as above lasts until you close that terminal, so run vulnscan in the same
+  one. To keep it on macOS or Linux, add an `export NAME=value` line to `~/.zshrc` or
+  `~/.bashrc`. On Windows, set it as above and then run
+  `[Environment]::SetEnvironmentVariable('NAME', $env:NAME, 'User')` with the variable's
+  name in both places. Either way the key is stored in plain text under your account.
 - vulnscan reads environment variables, not `.env` files.
 - Never commit a key or paste one into a chat or an issue. If one leaks, revoke it on the
   page where you created it.
@@ -97,6 +109,24 @@ Requires Python 3.11+.
 ```bash
 pip install -e .
 ```
+
+On Windows, install into a virtual environment with a short path. The dependencies have very
+long file names, and installing into the default location can fail with
+`OSError: [Errno 2] No such file or directory` at Windows' 260-character limit. In
+PowerShell, from the vuln-scanner folder:
+
+```powershell
+python -m venv "$HOME\vs"
+```
+
+```powershell
+& "$HOME\vs\Scripts\python.exe" -m pip install -e .
+```
+
+Then run vulnscan as `& "$HOME\vs\Scripts\vulnscan.exe"` wherever this README says
+`vulnscan`. So far vulnscan has only been tested on Linux.
+
+After pulling a new version, run the install command again in case the dependencies changed.
 
 Then give it access to a model provider: see [API keys](#api-keys).
 
