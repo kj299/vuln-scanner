@@ -55,10 +55,10 @@ shell history):
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 ```
 
-Windows PowerShell 7.1 or later:
+Windows PowerShell:
 
 ```powershell
-$env:ANTHROPIC_API_KEY = Read-Host -MaskInput
+$env:ANTHROPIC_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
 ```
 
 A key set this way takes priority over the browser sign-in. API usage is billed to your
@@ -74,10 +74,10 @@ macOS and Linux:
 read -rs OPENAI_API_KEY && export OPENAI_API_KEY
 ```
 
-Windows PowerShell 7.1 or later:
+Windows PowerShell:
 
 ```powershell
-$env:OPENAI_API_KEY = Read-Host -MaskInput
+$env:OPENAI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password
 ```
 
 ### Keeping keys
@@ -97,6 +97,22 @@ Requires Python 3.11+.
 ```bash
 pip install -e .
 ```
+
+On Windows, install into a virtual environment with a short path. The dependencies have very
+long file names, and installing into the default location can fail with
+`OSError: [Errno 2] No such file or directory` at Windows' 260-character limit. In
+PowerShell, from the vuln-scanner folder:
+
+```powershell
+python -m venv "$HOME\vs"
+```
+
+```powershell
+& "$HOME\vs\Scripts\python.exe" -m pip install -e .
+```
+
+Then run vulnscan as `& "$HOME\vs\Scripts\vulnscan.exe"` wherever this README says
+`vulnscan`. The tests run on Linux only, so report anything that misbehaves on Windows.
 
 Then give it access to a model provider: see [API keys](#api-keys).
 
