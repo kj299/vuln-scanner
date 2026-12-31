@@ -5,11 +5,11 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vulnscan"
 version = "0.1.0"
-description = "Multi-agent vulnerability scanner for source repositories, built on Claude"
+description = "Multi-agent vulnerability scanner for source repositories, on Claude or OpenAI"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["anthropic>=2.25,<3", "pydantic>=2"]
+dependencies = ["anthropic>=2.25,<3", "openai>=3.77,<4", "httpx2>=2.12,<3", "pydantic>=2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

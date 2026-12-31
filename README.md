@@ -1,6 +1,7 @@
 # vulnscan
 
-A multi-agent vulnerability scanner for source repositories, built on Claude. The design
+A multi-agent vulnerability scanner for source repositories that runs on Claude or OpenAI
+models. The design
 follows the harness Cloudflare describes in
 [Project Glasswing: what Mythos showed us](https://blog.cloudflare.com/cyber-frontier-models/):
 many narrow agents in parallel, adversarial validation, and reachability tracing.
@@ -29,10 +30,10 @@ The post publishes no code or prompts, so those here are original. Also drawn on
 
 ## API keys
 
-vulnscan runs on Claude, so **it needs Anthropic access only**. It has no OpenAI support
-yet: setting an OpenAI key changes nothing about a scan.
+vulnscan uses Claude unless you pass `--provider openai`. You need access only for the one
+you use.
 
-### Anthropic (required)
+### Claude (default)
 
 Use one of these two.
 
@@ -63,10 +64,9 @@ $env:ANTHROPIC_API_KEY = Read-Host -MaskInput
 A key set this way takes priority over the browser sign-in. API usage is billed to your
 Claude Console account.
 
-### OpenAI (not used by vulnscan)
+### OpenAI (`--provider openai`)
 
-Only for other tools that need it. Create a key at <https://platform.openai.com/api-keys>,
-then set it the same way.
+Create a key at <https://platform.openai.com/api-keys>, then set it the same way.
 
 macOS and Linux:
 
@@ -98,7 +98,7 @@ Requires Python 3.11+.
 pip install -e .
 ```
 
-Then give it access to the Claude API: see [API keys](#api-keys).
+Then give it access to a model provider: see [API keys](#api-keys).
 
 See which files would be sent to the API, without calling it:
 
@@ -121,6 +121,38 @@ vulnscan path/to/repo --context notes.md
 
 Each agent's transcript is saved under `vulnscan-out/sessions/` so you can check why it
 reached a conclusion. These files contain your source code; `--no-sessions` turns them off.
+
+## Choosing a provider
+
+| `--provider` | Default model | Cheaper to try |
+|---|---|---|
+| `anthropic` (default) | `claude-opus-5-6` | `--model claude-sonnet-5-6` |
+| `openai` | `gpt-6.3-astra` | `--model gpt-6.2-sol` |
+
+```bash
+vulnscan path/to/repo --provider openai --rounds 1 --max-tasks 5
+```
+
+Every other option works with both. One scan uses one provider, so `--validator-model` must
+be from the same one. `--effort` sets reasoning effort on either.
+
+The prompts were written for Claude and have not been tuned for OpenAI. Compare the two
+with the [eval](#measure-it) before relying on either.
+
+### Before using OpenAI for this
+
+OpenAI runs automated
+[cybersecurity safeguards](https://developers.openai.com/api/docs/guides/safety-checks/cybersecurity).
+Its guide says flagged access can be temporarily limited, that defensive work is sometimes
+flagged, and that without a per-user `safety_identifier` a limit can cover your **whole
+organization**. The guide names OpenAI's cyber models and does not say whether ordinary
+models are covered.
+
+- If others depend on your organization's API access, read the guide first. It also
+  describes Trusted Access for Cyber, a reviewed access program.
+- `--safety-identifier ID` sends an ID for the person running the scan. Use an opaque one,
+  not a name or email address.
+- A `cyber_policy` error stops the whole scan rather than retrying other agents.
 
 ## Reproducing findings
 
@@ -164,9 +196,10 @@ confirmed but some agents failed, `130` interrupted.
 
 ## Before you run it
 
-- **Source code is sent to the Claude API.** Files with names that usually mean secrets
+- **Source code is sent to the provider you choose.** Files with names that usually mean secrets
   (`.env`, keys, state files, credential files) are withheld. Secrets hard-coded in source,
-  or kept under other names, are sent.
+  or kept under other names, are sent. For OpenAI, vulnscan asks for responses not to be
+  stored (`store: false`); your organization's retention settings still apply.
 - **Not every file is read.** Binary files, files over 1 MB, and dependency and build
   directories (`vendor`, `node_modules`, `build`, `dist`, `target`) are skipped. The report
   lists them under "Files not scanned".
@@ -177,8 +210,8 @@ confirmed but some agents failed, `130` interrupted.
   target's code in containers on your machine.
 - **Results need review.** An empty report does not mean the code is safe.
 - Only scan code you are authorized to test.
-- Requests opt in to the API's server-side refusal fallback, so another Claude model may
-  answer a request the chosen model declines.
+- With Claude, requests opt in to the API's server-side refusal fallback, so another Claude
+  model may answer a request the chosen model declines. There is no fallback with OpenAI.
 
 ## Measure it
 

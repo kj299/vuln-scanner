@@ -11,9 +11,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 import anthropic
+import openai
 
 from . import prompts
-from .llm import LLM, AgentError
+from .llm import AgentError, BaseLLM, FatalError
 from .models import (
     SEVERITY_ORDER, Candidate, Chains, DuplicateGroups, Finding, HuntResult, HuntTask, Recon,
     Judgement, PocReport, Reproduction, ScanResult, Trace, Verdict,
@@ -22,7 +23,11 @@ from .sandbox import Sandbox, SandboxError
 
 DEFAULT_MODEL = "claude-opus-5-6"
 # Errors that every later call would hit too, so the scan stops instead of skipping.
-FATAL = (anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError)
+FATAL = (
+    anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError,
+    openai.AuthenticationError, openai.PermissionDeniedError, openai.NotFoundError,
+    FatalError,
+)
 
 
 async def _gather(coroutines) -> list:
@@ -54,7 +59,7 @@ class Config:
 
 
 class Scanner:
-    def __init__(self, llm: LLM, config: Config, log: Callable[[str], None] = lambda _: None,
+    def __init__(self, llm: BaseLLM, config: Config, log: Callable[[str], None] = lambda _: None,
                  sandbox: Sandbox | None = None):
         self.sandbox = sandbox
         self.llm = llm
@@ -83,7 +88,7 @@ class Scanner:
                 )
             except FATAL:
                 raise
-            except (AgentError, anthropic.APIError) as exc:
+            except (AgentError, anthropic.APIError, openai.APIError) as exc:
                 self.result.failures.append(f"{label}: {exc}")
                 self.log(f"  FAILED {label}: {exc}")
                 return None
