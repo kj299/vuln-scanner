@@ -15,12 +15,17 @@ import traceback
 from pathlib import Path
 
 import anthropic
+import openai
 
 from . import report
-from .llm import LLM, AgentError
+from .llm import LLM, AgentError, FatalError
+from .openai_llm import OpenAILLM
 from .pipeline import DEFAULT_MODEL, Config, Scanner
 from .repo import Repo
 from .sandbox import DEFAULT_IMAGE, Sandbox, SandboxError
+
+DEFAULT_MODELS = {"anthropic": DEFAULT_MODEL, "openai": "gpt-6.3-astra"}
+FOREIGN_PREFIX = {"anthropic": "gpt-", "openai": "claude-"}
 
 
 def _positive(value: str) -> int:
@@ -51,9 +56,14 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vulnscan", description="Scan a repository for vulnerabilities.")
     p.add_argument("repo", help="path to the repository to scan")
     p.add_argument("-o", "--out", default="vulnscan-out", help="report directory (default: %(default)s)")
-    p.add_argument("--model", default=DEFAULT_MODEL, help="default: %(default)s")
+    p.add_argument("--provider", default="anthropic", choices=list(DEFAULT_MODELS),
+                   help="whose models run the agents (default: %(default)s)")
+    p.add_argument("--model", help="default: " + ", ".join(
+        f"{model} for {name}" for name, model in DEFAULT_MODELS.items()))
     p.add_argument("--validator-model", help="model for the validator (default: same as --model)")
     p.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
+    p.add_argument("--safety-identifier", metavar="ID",
+                   help="OpenAI only: opaque id for the person running the scan")
     p.add_argument("--concurrency", type=_positive, default=8, help="agents at once (default: %(default)s)")
     p.add_argument("--rounds", type=_positive, default=2, help="hunt rounds (default: %(default)s)")
     p.add_argument("--max-tasks", type=_positive, default=30, help="hunt task cap (default: %(default)s)")
@@ -76,6 +86,15 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    args.model = args.model or DEFAULT_MODELS[args.provider]
+    for model in (args.model, args.validator_model or ""):
+        if model.startswith(FOREIGN_PREFIX[args.provider]):
+            print(f"vulnscan: {model} is not an {args.provider} model; see --provider",
+                  file=sys.stderr)
+            return 2
+    if args.safety_identifier and args.provider != "openai":
+        print("vulnscan: --safety-identifier needs --provider openai", file=sys.stderr)
+        return 2
     if not args.dry_run and (link := _planted_link(args.out, Path(args.repo).resolve())):
         print(_printable(f"vulnscan: refusing to write through the symlink {link}"), file=sys.stderr)
         return 2
@@ -129,12 +148,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     scanner = None
 
+    def agents(client):
+        if args.provider == "openai":
+            return OpenAILLM(client, repo, args.effort, args.max_turns, sessions,
+                             args.safety_identifier)
+        return LLM(client, repo, args.effort, args.max_turns, sessions)
+
     async def run():
         nonlocal scanner
+        connect = openai.AsyncOpenAI if args.provider == "openai" else anthropic.AsyncAnthropic
         with sandbox or contextlib.nullcontext():
-            async with anthropic.AsyncAnthropic(max_retries=5) as client:
-                llm = LLM(client, repo, args.effort, args.max_turns, sessions)
-                scanner = Scanner(llm, config, log, sandbox)
+            async with connect(max_retries=5) as client:
+                scanner = Scanner(agents(client), config, log, sandbox)
                 await scanner.scan()
 
     status = 0
@@ -142,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(run())
     except KeyboardInterrupt:
         status = 130
-    except (AgentError, anthropic.AnthropicError) as exc:
+    except (AgentError, FatalError, anthropic.AnthropicError, openai.OpenAIError) as exc:
         print(_printable(f"vulnscan: {exc}"), file=sys.stderr)
         status = 2
     except Exception as exc:  # a crash must not exit 1, which means "confirmed findings"

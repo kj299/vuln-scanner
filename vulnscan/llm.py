@@ -1,4 +1,7 @@
-"""One agent = one Claude tool-use loop that ends in schema-validated JSON."""
+"""One agent = one tool-use loop that ends in schema-validated JSON.
+
+`BaseLLM` holds what every provider shares. `LLM` talks to Claude; `openai_llm` to OpenAI.
+"""
 
 from __future__ import annotations
 
@@ -56,11 +59,13 @@ class AgentError(Exception):
     """One agent failed to produce a result; the scan can continue without it."""
 
 
-class LLM:
-    def __init__(self, client: anthropic.AsyncAnthropic, repo: Repo,
-                 effort: str = "high", max_turns: int = 30,
+class FatalError(Exception):
+    """Every later call would fail the same way, or should not be made. Stop the scan."""
+
+
+class BaseLLM:
+    def __init__(self, repo: Repo, effort: str = "high", max_turns: int = 30,
                  sessions: Path | None = None):
-        self.client = client
         self.repo = repo
         self.effort = effort
         self.max_turns = max_turns
@@ -91,6 +96,30 @@ class LLM:
             write_text(path, json.dumps(record, indent=2, default=_jsonable))
         except OSError as exc:
             print(f"vulnscan: could not save transcript: {exc}", file=sys.stderr)
+
+    async def _loop(self, model: str, system: list[str], messages: list[dict],
+                    output: type[T], extra: dict) -> T:
+        """Drive the model until it answers. `messages` becomes the transcript."""
+        raise NotImplementedError
+
+    async def _run_tool(self, name: str, args: dict, extra: dict) -> tuple[str, bool]:
+        """Result text and whether it is an error."""
+        try:
+            if name in extra:
+                return await extra[name][1](**args), False
+            return await asyncio.to_thread(self.repo.run_tool, name, args), False
+        except Exception as exc:  # report bad arguments back to the model
+            return f"{type(exc).__name__}: {exc}", True
+
+
+class LLM(BaseLLM):
+    """Claude."""
+
+    def __init__(self, client: anthropic.AsyncAnthropic, repo: Repo,
+                 effort: str = "high", max_turns: int = 30,
+                 sessions: Path | None = None):
+        super().__init__(repo, effort, max_turns, sessions)
+        self.client = client
 
     async def _loop(self, model: str, system: list[str], messages: list[dict],
                     output: type[T], extra: dict) -> T:
@@ -163,13 +192,7 @@ class LLM:
 
     async def _call(self, block, extra: dict) -> dict:
         result = {"type": "tool_result", "tool_use_id": block.id}
-        try:
-            if block.name in extra:
-                result["content"] = await extra[block.name][1](**block.input)
-            else:
-                result["content"] = await asyncio.to_thread(
-                    self.repo.run_tool, block.name, block.input)
-        except Exception as exc:  # report bad arguments back to the model
-            result["content"] = f"{type(exc).__name__}: {exc}"
+        result["content"], failed = await self._run_tool(block.name, block.input, extra)
+        if failed:
             result["is_error"] = True
         return result
