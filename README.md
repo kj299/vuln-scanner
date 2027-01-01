@@ -30,7 +30,7 @@ The post publishes no code or prompts, so those here are original. Also drawn on
 | Dedupe | Groups findings that one fix would resolve |
 | Trace | Decides whether outside input can reach each confirmed finding |
 | Reproduce | With `--sandbox`, runs a proof of concept in an offline container |
-| Gapfill and variants | Queues under-covered areas and look-alikes for the next round. Later rounds take turns between the rest of the plan, one look-alike hunt per confirmed weakness class, and hunters' suggestions; a suggestion that names lines already hunted for that class is dropped |
+| Gapfill and variants | Queues under-covered areas and look-alikes for the next round. Later rounds give every other task to the rest of the plan and share the others between one look-alike hunt per confirmed weakness class and hunters' suggestions; a suggestion that names lines already hunted for that class is dropped |
 | Chain | Combines confirmed findings into attack paths |
 | Report | `report.md` for people, `report.json` with everything including rejections, `report.sarif` for code-scanning tools |
 

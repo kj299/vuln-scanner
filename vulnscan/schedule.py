@@ -88,7 +88,7 @@ class Ledger:
 
 
 class Queue:
-    """Tasks waiting to run, in three pools that take turns."""
+    """Tasks waiting to run, in three pools that take turns. The plan gets every other turn."""
 
     def __init__(self, ledger: Ledger, planned: list[HuntTask]):
         self.ledger = ledger
@@ -107,10 +107,11 @@ class Queue:
         return None
 
     def take(self, count: int) -> list[HuntTask]:
-        """The next tasks to run: one from each pool in turn, repeats left out."""
+        """The next tasks to run, repeats left out."""
         chosen: list[HuntTask] = []
         while len(chosen) < count and (self.planned or self.variants or self.gaps):
-            for pool, variant in ((self.planned, False), (self.variants, True), (self.gaps, False)):
+            for pool, variant in ((self.planned, False), (self.variants, True),
+                                  (self.planned, False), (self.gaps, False)):
                 if len(chosen) < count and (task := self._next(pool, variant)):
                     chosen.append(task)
         return chosen
