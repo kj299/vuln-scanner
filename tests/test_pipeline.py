@@ -11,7 +11,7 @@ from vulnscan.repo import Repo
 
 
 def candidate(line, title):
-    return Candidate(title=title, attack_class="command injection", file="app.py", line=line,
+    return Candidate(title=title, attack_class="command injection", cwe="CWE-78", file="app.py", line=line,
                      severity="high", confidence="high", description="d", evidence="```\ncode",
                      proof_of_concept="p", remediation="r")
 
@@ -50,7 +50,7 @@ class FakeLLM:
 
 
 def scan(tmp_path, **kwargs):
-    (tmp_path / "app.py").write_text("x\n")
+    (tmp_path / "app.py").write_text("x\n" * 5)
     llm = FakeLLM(Repo(tmp_path), **kwargs)
     return llm, asyncio.run(Scanner(llm, Config()).scan())
 
@@ -80,7 +80,7 @@ def test_failed_validator_is_reported_not_dropped(tmp_path):
 
 
 def test_task_cap_is_reported(tmp_path):
-    (tmp_path / "app.py").write_text("x\n")
+    (tmp_path / "app.py").write_text("x\n" * 5)
     llm = FakeLLM(Repo(tmp_path))
     result = asyncio.run(Scanner(llm, Config(max_tasks=1)).scan())
     assert [t.scope[:8] for t in result.unscanned_tasks] == ["variants"]
@@ -94,7 +94,7 @@ def test_chains_keep_only_known_findings_and_notes_reach_agents(tmp_path):
                 return DuplicateGroups(groups=[])
             return await super().run(**kwargs)
 
-    (tmp_path / "app.py").write_text("x\n")
+    (tmp_path / "app.py").write_text("x\n" * 5)
     llm = TwoBugs(Repo(tmp_path))
     result = asyncio.run(Scanner(llm, Config(notes="internal only", rounds=1)).scan())
     assert [c.title for c in result.chains] == []  # F004 does not exist after one round

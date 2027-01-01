@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 SKIP_DIRS = {
@@ -116,6 +117,8 @@ class Repo:
         self.skipped: list[str] = []  # reported, so a gap in coverage is visible
         self.files = sorted(self._walk())
         self.skipped.sort()
+        self.lines_read: dict[str, set[int]] = {}  # what agents opened, for the coverage report
+        self._reading = threading.Lock()
 
     def _walk(self):
         for dirpath, dirnames, filenames in os.walk(self.root):
@@ -167,7 +170,7 @@ class Repo:
         except OSError:
             return "unreadable"
 
-    def _lines(self, rel: str) -> list[str]:
+    def lines(self, rel: str) -> list[str]:
         return (self.root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
 
     def list_files(self, glob: str) -> str:
@@ -181,9 +184,11 @@ class Repo:
         # Membership in the pre-filtered index is the access check.
         if path not in self.files:
             raise ValueError(f"not a readable repository file: {path}")
-        lines = self._lines(path)
+        lines = self.lines(path)
         start = max(start_line, 1)
         chunk = lines[start - 1 : start - 1 + MAX_READ_LINES]
+        with self._reading:
+            self.lines_read.setdefault(path, set()).update(range(start, start + len(chunk)))
         out = "\n".join(f"{n}\t{line[:MAX_LINE_CHARS]}" for n, line in enumerate(chunk, start))
         remaining = len(lines) - (start - 1 + len(chunk))
         if remaining > 0:

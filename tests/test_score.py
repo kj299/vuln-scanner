@@ -23,7 +23,13 @@ def test_score_separates_hits_misses_and_false_positives():
                                  finding(expected["vulnerable"][2]["lines"][0], kind="logging")]},
                    expected)
     assert result["found"] == ["SQL injection"]
-    assert result["missed"] == ["command injection", "path traversal"]
+    assert result["missed"][:2] == ["command injection", "path traversal"] and len(result["missed"]) == 7
+    assert (result["recall"], result["precision"]) == (0.12, 0.5)
+    by_cwe = {"candidate": {"file": "app.py", "line": expected["vulnerable"][3]["lines"][0],
+                            "title": "t", "attack_class": "unsafe object decoding", "cwe": "CWE-502"},
+              "verdict": {"verdict": "confirmed"}}
+    assert score({"findings": [by_cwe]}, expected)["found"] == ["unsafe deserialization"]
+    assert score({"findings": []}, expected)["precision"] is None
     assert result["false_positives"] == ["parameterized query"]
     # The wrong kind of claim on a planted line is not a hit; someone has to read it.
     assert [u.split()[0] for u in result["unplanned"]] == [

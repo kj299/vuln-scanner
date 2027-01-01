@@ -30,6 +30,7 @@ class Recon(BaseModel):
 class Candidate(BaseModel):
     title: str
     attack_class: str
+    cwe: str  # e.g. CWE-78
     file: str
     line: int
     severity: Severity
@@ -104,10 +105,23 @@ class Finding(BaseModel):
     trace: Trace | None = None
     reproduction: Reproduction | None = None
     duplicate_of: str | None = None
+    discarded: str | None = None  # why it was dropped before validation
 
     @property
     def severity(self) -> str:
         return self.verdict.severity if self.verdict else self.candidate.severity
+
+
+class Coverage(BaseModel):
+    """How much of the code the agents actually opened."""
+
+    code_files: int = 0
+    opened: int = 0
+    lines: int = 0
+    lines_read: int = 0
+    unopened: list[str] = Field(default_factory=list)
+    unopened_with_leads: list[str] = Field(default_factory=list)  # pattern-scan hits nobody read
+    leads: dict[str, int] = Field(default_factory=dict)  # pattern-scan hits per weakness class
 
 
 class ScanResult(BaseModel):
@@ -119,4 +133,5 @@ class ScanResult(BaseModel):
     failures: list[str] = Field(default_factory=list)
     skipped: list[str] = Field(default_factory=list)  # files the agents never saw
     unscanned_tasks: list[HuntTask] = Field(default_factory=list)
+    coverage: Coverage | None = None
     usage: dict[str, int] = Field(default_factory=dict)
