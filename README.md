@@ -30,7 +30,7 @@ The post publishes no code or prompts, so those here are original. Also drawn on
 | Dedupe | Groups findings that one fix would resolve |
 | Trace | Decides whether outside input can reach each confirmed finding |
 | Reproduce | With `--sandbox`, runs a proof of concept in an offline container |
-| Gapfill and variants | Queues under-covered areas and look-alikes for the next round |
+| Gapfill and variants | Queues under-covered areas and look-alikes for the next round. Later rounds take turns between the rest of the plan, one look-alike hunt per confirmed weakness class, and hunters' suggestions; a suggestion that names lines already hunted for that class is dropped |
 | Chain | Combines confirmed findings into attack paths |
 | Report | `report.md` for people, `report.json` with everything including rejections, `report.sarif` for code-scanning tools |
 
@@ -296,6 +296,14 @@ vulnscan evals/vulnshop
 python evals/score.py vulnscan-out/report.json
 ```
 
+The score also lists which look-alikes a hunt was aimed at. A look-alike that no hunt
+examined says nothing about precision, so raise `--max-tasks` until that list is complete.
+
+One run has been scored so far, with Claude at the default settings on 2027-01-01. It
+confirmed all eight planted bugs and none of the look-alikes, but the hunts aimed at five
+look-alikes never ran: the second round spent most of its budget repeating the first.
+The scheduling has since changed and has not been measured again.
+
 ## Not built yet
 
 - Generating fixes and checking that the proof fails against them
@@ -304,8 +312,8 @@ python evals/score.py vulnscan-out/report.json
 - Resuming an interrupted scan
 - Dependency inventory (SBOM) and known-vulnerable version checks
 - Fuzzing, which the AI Cyber Challenge systems paired with model reasoning
-- A measured score: no run against a live model has been scored yet, so the effect of the
-  prompts, the pattern scan and the class ranking on real recall and precision is unknown
+- A score to rely on: one run on one small Python app is not a measurement of other code,
+  and the OpenAI provider has not been scored at all
 
 ## Develop
 
