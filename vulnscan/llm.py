@@ -55,6 +55,9 @@ def _jsonable(value):
     return value.model_dump(mode="json") if hasattr(value, "model_dump") else vars(value)
 
 
+SCHEMA_RETRIES = 2  # times one agent may resend a request whose reply did not fit the schema
+
+
 class AgentError(Exception):
     """One agent failed to produce a result; the scan can continue without it."""
 
@@ -128,6 +131,7 @@ class LLM(BaseLLM):
         if len(blocks) > 1:
             blocks[-2]["cache_control"] = {"type": "ephemeral"}
         tool_choice = {"type": "auto"}
+        unfit = 0
 
         for turn in range(1, self.max_turns + 1):
             request = dict(
@@ -153,6 +157,11 @@ class LLM(BaseLLM):
                 raise AgentError(f"unreadable response: {exc}") from exc
 
             self._count(response.usage)
+            if response.stop_reason == "schema_enforcement_failed" and unfit < SCHEMA_RETRIES:
+                # The reply could not be made to fit the schema, so none of it is usable.
+                # The same request often succeeds when sent again.
+                unfit += 1
+                continue
             content, switched = _replayable(response.content)
             reply = {"role": "assistant", "content": content}
 

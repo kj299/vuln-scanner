@@ -63,6 +63,21 @@ def test_tool_errors_go_back_to_the_model_and_last_turn_forbids_tools(tmp_path):
     assert last["tool_choice"] == {"type": "none"}
 
 
+def test_a_reply_that_did_not_fit_the_schema_is_asked_for_again(tmp_path):
+    unfit = reply("schema_enforcement_failed", NS(type="text", text='{"verdict": "rej'))
+    client = FakeClient(reply("tool_use", tool_use("a.py")), unfit, unfit,
+                        reply("end_turn", NS(type="text", text=ANSWER)))
+    llm, verdict = run(tmp_path, client)
+    assert verdict.verdict == "rejected" and llm.usage["output_tokens"] == 8
+    # The unusable reply is dropped: each resend carries exactly what was sent before it.
+    assert client.requests[1]["messages"] == client.requests[2]["messages"] == client.requests[3]["messages"]
+
+    client = FakeClient(unfit, unfit, unfit, reply("end_turn", NS(type="text", text=ANSWER)))
+    with pytest.raises(AgentError, match="stopped early: schema_enforcement_failed"):
+        run(tmp_path, client)
+    assert len(client.requests) == 3
+
+
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
 def test_early_stop_raises(tmp_path, stop_reason):
     with pytest.raises(AgentError, match=stop_reason):
