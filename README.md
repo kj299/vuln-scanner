@@ -299,10 +299,19 @@ python evals/score.py vulnscan-out/report.json
 The score also lists which look-alikes a hunt was aimed at. A look-alike that no hunt
 examined says nothing about precision, so raise `--max-tasks` until that list is complete.
 
-One run has been scored so far, with Claude at the default settings on 2027-01-01. It
-confirmed all eight planted bugs and none of the look-alikes, but the hunts aimed at five
-look-alikes never ran: the second round spent most of its budget repeating the first.
-The scheduling has since changed and has not been measured again.
+Two runs have been scored, both with `claude-opus-5-6` at the default settings on
+2027-01-01, before and after a change that stops later rounds repeating earlier hunts:
+
+| | Before | After |
+|---|---|---|
+| Planted bugs confirmed | 8 of 8 | 8 of 8 |
+| Planned look-alike hunts that never ran | 5 | 0 |
+| Look-alikes wrongly confirmed | 0 | 0 |
+| Findings that repeated another | 15 of 35 | 4 of 26 |
+| Distinct confirmed findings | 12 | 16 |
+| Tokens written by the model | 87,666 | 84,389 |
+
+Each column is a single run, so small differences between them may be chance.
 
 ## Not built yet
 
