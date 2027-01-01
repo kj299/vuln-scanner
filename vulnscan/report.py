@@ -163,6 +163,7 @@ def to_markdown(result: ScanResult) -> str:
     if cover := result.coverage:
         share = f" ({cover.lines_read / cover.lines:.0%} of lines)" if cover.lines else ""
         out += ["## Coverage", "",
+                f"{len(result.scanned_tasks)} hunt tasks ran. "
                 f"Agents opened {cover.opened} of {cover.code_files} code files{share}. "
                 "Code nobody opened was not reviewed."]
         if cover.leads:
@@ -185,6 +186,9 @@ def to_markdown(result: ScanResult) -> str:
         out.append("")
     out += ["## Token usage", ""]
     out += [f"- {k}: {v:,}" for k, v in result.usage.items()]
+    if result.settings:
+        out += ["", "Run with " + ", ".join(
+            f"{_inline(str(k))} {_inline(str(v))}" for k, v in result.settings.items()) + "."]
     return "\n".join(out) + "\n"
 
 

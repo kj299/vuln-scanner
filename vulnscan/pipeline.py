@@ -21,6 +21,8 @@ from .models import (
     Judgement, PocReport, Reproduction, ScanResult, Trace, Verdict,
 )
 from .sandbox import Sandbox, SandboxError
+from .schedule import Ledger, Queue
+from .schedule import weakness_class as _class
 
 DEFAULT_MODEL = "claude-opus-5-6"
 SEED_FILES = 5  # files per task made from pattern-scan leads
@@ -42,12 +44,6 @@ async def _gather(coroutines) -> list:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
-
-
-def _class(attack_class: str) -> str:
-    """One name per weakness, however the agent phrased it."""
-    known = weaknesses.find(attack_class)
-    return known.name.lower() if known else " ".join(attack_class.lower().split())
 
 
 def _repo_path(path: str) -> str:
@@ -73,7 +69,10 @@ class Scanner:
         self.llm = llm
         self.config = config
         self.log = log
-        self.result = ScanResult(repository=str(llm.repo.root), skipped=list(llm.repo.skipped))
+        self.result = ScanResult(
+            repository=str(llm.repo.root), skipped=list(llm.repo.skipped),
+            settings={"model": config.model, "validator_model": config.validator_model,
+                      "rounds": config.rounds, "max_tasks": config.max_tasks})
         self.inventory = inventory.Inventory()
         self._limit = asyncio.Semaphore(config.concurrency)
         self._notes = []
@@ -206,20 +205,13 @@ class Scanner:
         # it left out, so they are not starved by a long plan.
         first = math.ceil(self.config.max_tasks / self.config.rounds)
         head = first - min(len(seeds), first // 3)
-        queue = recon.tasks[:head] + seeds + recon.tasks[head:]
-        seen: set[tuple[str, str]] = set()
+        queue = Queue(Ledger(repo), recon.tasks[:head] + seeds + recon.tasks[head:])
         budget = self.config.max_tasks
         for round_number in range(1, self.config.rounds + 1):
-            pending = {}
-            for task in queue:
-                if self._key(task) not in seen:
-                    pending.setdefault(self._key(task), task)
             # Hold budget back so later rounds can fill gaps and chase variants.
-            share = math.ceil(budget / (self.config.rounds - round_number + 1))
-            tasks, queue = list(pending.values())[:share], list(pending.values())[share:]
+            tasks = queue.take(math.ceil(budget / (self.config.rounds - round_number + 1)))
             if not tasks:
                 continue
-            seen.update(self._key(t) for t in tasks)
             budget -= len(tasks)
 
             self.log(f"round {round_number}: {len(tasks)} hunt tasks")
@@ -229,16 +221,17 @@ class Scanner:
                                             and f.verdict.verdict == "confirmed"])
             await self._trace(confirmed)
             await self._reproduce(confirmed)
-            # New leads first, then whatever did not fit in this round.
-            queue = [self._variant_task(f) for f in confirmed
-                     if f.trace and f.trace.reachable == "yes"] + gaps + queue
-        self.result.unscanned_tasks = list(
-            {self._key(t): t for t in queue if self._key(t) not in seen}.values())
+            # Later rounds take turns between these, the rest of the plan and the gaps.
+            reachable: dict[str, list[Finding]] = {}
+            for finding in confirmed:
+                if finding.trace and finding.trace.reachable == "yes":
+                    reachable.setdefault(_class(finding.candidate.attack_class), []).append(finding)
+            queue.variants += [self._variant_task(group) for group in reachable.values()]
+            queue.gaps += gaps
+        self.result.unscanned_tasks = queue.rest()
+        if queue.repeats:
+            self.log(f"{queue.repeats} suggested tasks repeated work already done and were dropped")
         await self._chain()
-
-    @staticmethod
-    def _key(task: HuntTask) -> tuple[str, str]:
-        return _class(task.attack_class), task.scope.lower()
 
     async def _chain(self) -> None:
         confirmed = [f for f in self.result.findings
@@ -277,7 +270,10 @@ class Scanner:
         in_batch: dict[tuple, str] = {}
         fresh: list[Finding] = []
         gaps: list[HuntTask] = []
-        for hunt in filter(None, results):
+        for task, hunt in zip(tasks, results, strict=True):
+            if hunt is None:  # the agent failed, and the failure is already recorded
+                continue
+            self.result.scanned_tasks.append(task)
             gaps.extend(hunt.uncovered)
             for candidate in hunt.findings:
                 candidate.file = _repo_path(candidate.file)
@@ -440,11 +436,14 @@ class Scanner:
             output=output, reason=judgement.reason, **proof)
 
     @staticmethod
-    def _variant_task(finding: Finding) -> HuntTask:
-        c = finding.candidate
+    def _variant_task(findings: list[Finding]) -> HuntTask:
+        """One hunt for look-alikes of the confirmed findings of one weakness class."""
+        known = [f"'{f.candidate.title}' ({f.candidate.file}:{f.candidate.line})"
+                 for f in findings[:3]]
+        more = f" and {len(findings) - 3} more" if len(findings) > 3 else ""
         return HuntTask(
-            attack_class=c.attack_class,
-            scope=f"variants of '{c.title}' ({c.file}:{c.line}) elsewhere in the repository",
-            rationale="A reachable instance was confirmed; the same mistake may recur. "
-                      "Do not report the original again.",
+            attack_class=findings[0].candidate.attack_class,
+            scope=f"variants of {'; '.join(known)}{more} elsewhere in the repository",
+            rationale="Reachable instances were confirmed; the same mistake may recur. "
+                      "Do not report the originals again.",
         )

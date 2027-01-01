@@ -132,6 +132,8 @@ class ScanResult(BaseModel):
     chains: list[Chain] = Field(default_factory=list)
     failures: list[str] = Field(default_factory=list)
     skipped: list[str] = Field(default_factory=list)  # files the agents never saw
+    scanned_tasks: list[HuntTask] = Field(default_factory=list)
     unscanned_tasks: list[HuntTask] = Field(default_factory=list)
+    settings: dict[str, str | int] = Field(default_factory=dict)  # what the scan was run with
     coverage: Coverage | None = None
     usage: dict[str, int] = Field(default_factory=dict)
