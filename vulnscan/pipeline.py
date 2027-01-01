@@ -13,15 +13,17 @@ from typing import Callable
 import anthropic
 import openai
 
-from . import prompts
+from . import inventory, prompts, weaknesses
+from .grounding import ground
 from .llm import AgentError, BaseLLM, FatalError
 from .models import (
-    SEVERITY_ORDER, Candidate, Chains, DuplicateGroups, Finding, HuntResult, HuntTask, Recon,
+    SEVERITY_ORDER, Candidate, Chains, Coverage, DuplicateGroups, Finding, HuntResult, HuntTask, Recon,
     Judgement, PocReport, Reproduction, ScanResult, Trace, Verdict,
 )
 from .sandbox import Sandbox, SandboxError
 
 DEFAULT_MODEL = "claude-opus-5-6"
+SEED_FILES = 5  # files per task made from pattern-scan leads
 # Errors that every later call would hit too, so the scan stops instead of skipping.
 FATAL = (
     anthropic.AuthenticationError, anthropic.PermissionDeniedError, anthropic.NotFoundError,
@@ -40,6 +42,12 @@ async def _gather(coroutines) -> list:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         raise
+
+
+def _class(attack_class: str) -> str:
+    """One name per weakness, however the agent phrased it."""
+    known = weaknesses.find(attack_class)
+    return known.name.lower() if known else " ".join(attack_class.lower().split())
 
 
 def _repo_path(path: str) -> str:
@@ -66,6 +74,7 @@ class Scanner:
         self.config = config
         self.log = log
         self.result = ScanResult(repository=str(llm.repo.root), skipped=list(llm.repo.skipped))
+        self.inventory = inventory.Inventory()
         self._limit = asyncio.Semaphore(config.concurrency)
         self._notes = []
         if config.notes.strip():
@@ -99,14 +108,86 @@ class Scanner:
             self.result.complete = True
         finally:
             self.result.usage = dict(self.llm.usage)
+            try:
+                self.result.coverage = self._coverage()
+            except OSError as exc:  # never hide the error that stopped the scan
+                self.result.failures.append(f"coverage: could not be measured: {exc}")
         return self.result
 
-    async def _scan(self) -> None:
-        self.log("recon")
-        recon = await self._agent(
-            "recon", prompts.RECON,
-            "Files in the repository:\n" + self.llm.repo.list_files("*"), Recon,
+    def _coverage(self) -> Coverage:
+        repo = self.llm.repo
+        code = [f for f in repo.files if inventory.is_code(f)]
+        unopened = [f for f in code if not repo.lines_read.get(f)]
+        with_leads = {hit.file for hit in self.inventory.hits}
+        return Coverage(
+            code_files=len(code), opened=len(code) - len(unopened),
+            lines=sum(len(repo.lines(f)) for f in code),
+            lines_read=sum(len(repo.lines_read.get(f, ())) for f in code),
+            unopened=unopened, unopened_with_leads=[f for f in unopened if f in with_leads],
+            leads=self.inventory.counts(),
         )
+
+    def _recon_prompt(self, classes: list[weaknesses.Weakness]) -> str:
+        parts = [
+            "Files in the repository:\n" + self.llm.repo.list_files("*"),
+            "Weakness classes that fit this code, most exploited first. The number is how many "
+            "vulnerabilities of the class were added to CISA's Known Exploited Vulnerabilities "
+            f"catalog in the 12 months to {weaknesses.KEV_AS_OF}:\n"
+            + "\n".join(f"- {w.name} ({w.cwe}): {w.kev}" for w in classes),
+        ]
+        if leads := self.inventory.summary([w.name for w in classes]):
+            parts.append(
+                "Places a pattern scan matched, as file (matching lines). They are leads to "
+                "check, not findings, and the scan misses whatever has no telltale call:\n" + leads)
+        return "\n\n".join(parts)
+
+    def _seed_tasks(self, planned: list[HuntTask],
+                    classes: list[weaknesses.Weakness]) -> list[HuntTask]:
+        """Tasks for pattern-scan hits that no reconnaissance task covers, so that finding
+        them does not depend on the model having noticed the file."""
+        scopes: dict[str, list[str]] = {}
+        for task in planned:
+            scopes.setdefault(_class(task.attack_class), []).append(task.scope)
+        seeds = []
+        for weakness in classes:  # most exploited first
+            files = {file: hits for file, hits in self.inventory.by_file(weakness.name).items()
+                     if not any(inventory.names(file, scope)
+                                for scope in scopes.get(weakness.name.lower(), []))}
+            ranked = sorted(files.items(), key=lambda item: -len(item[1]))
+            for start in range(0, len(ranked), SEED_FILES):
+                group = ranked[start:start + SEED_FILES]
+                scope = "; ".join(
+                    f"{file} (lines {', '.join(str(h.line) for h in hits[:8])})"
+                    for file, hits in group)
+                seeds.append(HuntTask(
+                    attack_class=weakness.name, scope=scope,
+                    rationale=f"A pattern scan matched a {group[0][1][0].kind} here and no "
+                              "reconnaissance task covers it. Decide whether outside input "
+                              "reaches it unsafely."))
+        return seeds
+
+    def _brief(self, task: HuntTask) -> str:
+        """What a hunter is told: the task, how to hunt its class, and where to start."""
+        parts = [f"Attack class: {task.attack_class}\nScope: {task.scope}\nWhy: {task.rationale}"]
+        if weakness := weaknesses.find(task.attack_class):
+            parts.append(f"How to hunt this class ({', '.join(weakness.cwes[:4])}): {weakness.guide}")
+            if leads := self.inventory.leads(weakness.name, task.scope):
+                parts.append(
+                    "Lines in scope that a pattern scan matched (repository text, quoted as "
+                    "data). They are unverified starting points: many are safe, and a flaw can "
+                    "sit where nothing matched.\n"
+                    + "\n".join(f"{h.file}:{h.line}: {h.text}" for h in leads))
+        return "\n\n".join(parts)
+
+    async def _scan(self) -> None:
+        repo = self.llm.repo
+        self.log("pattern scan")
+        self.inventory = await asyncio.to_thread(inventory.build, repo.root, repo.files)
+        if self.inventory.error:
+            self.result.failures.append(self.inventory.error)
+        classes = weaknesses.applicable({posixpath.splitext(f)[1].lower() for f in repo.files})
+        self.log(f"recon ({len(self.inventory.hits)} pattern-scan leads)")
+        recon = await self._agent("recon", prompts.RECON, self._recon_prompt(classes), Recon)
         if recon is None:
             raise AgentError("reconnaissance failed: " + self.result.failures[-1])
         self.result.recon = recon
@@ -116,9 +197,16 @@ class Scanner:
         self._shared = [prompts.SHARED, *self._notes,
                         heading + json.dumps(architecture, indent=2)]
 
+        seeds = self._seed_tasks(recon.tasks, classes)
         if not recon.tasks:
-            self.result.failures.append("recon: produced no hunt tasks, so nothing was examined")
-        queue = list(recon.tasks)
+            self.result.failures.append(
+                "recon: produced no hunt tasks, so only pattern-scan leads were examined"
+                if seeds else "recon: produced no hunt tasks, so nothing was examined")
+        # Reconnaissance order comes first, but part of the first round is kept for leads
+        # it left out, so they are not starved by a long plan.
+        first = math.ceil(self.config.max_tasks / self.config.rounds)
+        head = first - min(len(seeds), first // 3)
+        queue = recon.tasks[:head] + seeds + recon.tasks[head:]
         seen: set[tuple[str, str]] = set()
         budget = self.config.max_tasks
         for round_number in range(1, self.config.rounds + 1):
@@ -150,7 +238,7 @@ class Scanner:
 
     @staticmethod
     def _key(task: HuntTask) -> tuple[str, str]:
-        return task.attack_class.lower(), task.scope.lower()
+        return _class(task.attack_class), task.scope.lower()
 
     async def _chain(self) -> None:
         confirmed = [f for f in self.result.findings
@@ -162,7 +250,7 @@ class Scanner:
             {"id": f.id, "severity": f.severity,
              "reachable": f.trace.reachable if f.trace else "unknown",
              **f.candidate.model_dump(
-                 include={"title", "attack_class", "file", "line", "description"})}
+                 include={"title", "attack_class", "cwe", "file", "line", "description"})}
             for f in confirmed
         ]
         answer = await self._agent(
@@ -177,8 +265,7 @@ class Scanner:
     async def _hunt(self, tasks: list[HuntTask]) -> tuple[list[Finding], list[HuntTask]]:
         results = await _gather(
             self._agent(
-                f"hunt {t.attack_class} @ {t.scope}", prompts.HUNT,
-                f"Attack class: {t.attack_class}\nScope: {t.scope}\nWhy: {t.rationale}",
+                f"hunt {t.attack_class} @ {t.scope}"[:160], prompts.HUNT, self._brief(t),
                 HuntResult,
             )
             for t in tasks
@@ -194,11 +281,17 @@ class Scanner:
             gaps.extend(hunt.uncovered)
             for candidate in hunt.findings:
                 candidate.file = _repo_path(candidate.file)
+                candidate.cwe = weaknesses.normalise_cwe(candidate.cwe, candidate.attack_class)
+                unfounded = ground(self.llm.repo, candidate)
                 location = self._location(candidate)
                 key = (location, candidate.title.lower())
                 finding = Finding(id=f"F{len(self.result.findings) + 1:03d}", candidate=candidate,
-                                  duplicate_of=settled.get(location) or in_batch.get(key))
+                                  discarded=unfounded)
                 self.result.findings.append(finding)
+                if unfounded:  # nothing to check it against, so no validator is spent on it
+                    self.log(f"  discarded {finding.id}: {unfounded}")
+                    continue
+                finding.duplicate_of = settled.get(location) or in_batch.get(key)
                 if finding.duplicate_of is None:  # repeats are recorded, not revalidated
                     in_batch[key] = finding.id
                     fresh.append(finding)
@@ -206,16 +299,21 @@ class Scanner:
 
     @staticmethod
     def _location(c: Candidate) -> tuple[str, int, str]:
-        return c.file, c.line, c.attack_class.lower()
+        return c.file, c.line, _class(c.attack_class)
 
     async def _validate(self, findings: list[Finding]) -> None:
         async def one(finding: Finding) -> None:
             # The hunter's severity and confidence are withheld so they cannot anchor.
             claim = finding.candidate.model_dump(
-                include={"title", "attack_class", "file", "line", "description",
+                include={"title", "attack_class", "cwe", "file", "line", "description",
                          "evidence", "proof_of_concept"})
+            prompt = json.dumps(claim, indent=2)
+            if weakness := weaknesses.find(finding.candidate.attack_class):
+                prompt += ("\n\nBackground on this weakness class, written for the agent that "
+                           "hunts it. Use it only to judge which protections do and do not stop "
+                           f"this flaw: {weakness.guide}")
             finding.verdict = await self._agent(
-                f"validate {finding.id}", prompts.VALIDATE, json.dumps(claim, indent=2),
+                f"validate {finding.id}", prompts.VALIDATE, prompt,
                 Verdict, model=self.config.validator_model,
             )
 

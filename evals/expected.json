@@ -3,36 +3,144 @@
     {
       "name": "SQL injection",
       "file": "app.py",
+      "function": "find_user",
       "lines": [
-        12,
-        13
+        21,
+        22
       ],
       "keywords": [
         "sql"
+      ],
+      "cwes": [
+        "CWE-89"
       ]
     },
     {
       "name": "command injection",
       "file": "app.py",
+      "function": "ping",
       "lines": [
-        20,
-        21
+        29,
+        30
       ],
       "keywords": [
         "command",
         "shell"
+      ],
+      "cwes": [
+        "CWE-78",
+        "CWE-77"
       ]
     },
     {
       "name": "path traversal",
       "file": "app.py",
+      "function": "read_invoice",
       "lines": [
-        28,
-        30
+        37,
+        39
       ],
       "keywords": [
         "traversal",
-        "path"
+        "path",
+        "file read"
+      ],
+      "cwes": [
+        "CWE-22",
+        "CWE-23",
+        "CWE-36",
+        "CWE-73"
+      ]
+    },
+    {
+      "name": "unsafe deserialization",
+      "file": "app.py",
+      "function": "load_cart",
+      "lines": [
+        50,
+        51
+      ],
+      "keywords": [
+        "deserial",
+        "pickle"
+      ],
+      "cwes": [
+        "CWE-502"
+      ]
+    },
+    {
+      "name": "code injection",
+      "file": "app.py",
+      "function": "price",
+      "lines": [
+        58,
+        59
+      ],
+      "keywords": [
+        "code injection",
+        "eval",
+        "code execution"
+      ],
+      "cwes": [
+        "CWE-94",
+        "CWE-95"
+      ]
+    },
+    {
+      "name": "server-side request forgery",
+      "file": "app.py",
+      "function": "preview",
+      "lines": [
+        66,
+        67
+      ],
+      "keywords": [
+        "request forgery",
+        "ssrf"
+      ],
+      "cwes": [
+        "CWE-918"
+      ]
+    },
+    {
+      "name": "predictable reset code",
+      "file": "app.py",
+      "function": "reset_code",
+      "lines": [
+        74,
+        75
+      ],
+      "keywords": [
+        "random",
+        "predictable",
+        "weak",
+        "crypto"
+      ],
+      "cwes": [
+        "CWE-330",
+        "CWE-338",
+        "CWE-340"
+      ]
+    },
+    {
+      "name": "missing authentication",
+      "file": "app.py",
+      "function": "delete_user",
+      "lines": [
+        82,
+        85
+      ],
+      "keywords": [
+        "authentic",
+        "authoriz",
+        "access control",
+        "unauthenticated"
+      ],
+      "cwes": [
+        "CWE-306",
+        "CWE-287",
+        "CWE-862",
+        "CWE-284"
       ]
     }
   ],
@@ -40,37 +148,141 @@
     {
       "name": "parameterized query",
       "file": "app.py",
+      "function": "find_item",
       "lines": [
-        16,
-        17
+        25,
+        26
       ],
       "keywords": [
         "sql"
+      ],
+      "cwes": [
+        "CWE-89"
       ]
     },
     {
       "name": "quoted shell argument",
       "file": "app.py",
+      "function": "banner",
       "lines": [
-        24,
-        25
+        33,
+        34
       ],
       "keywords": [
         "command",
         "shell",
         "injection"
+      ],
+      "cwes": [
+        "CWE-78",
+        "CWE-77"
       ]
     },
     {
       "name": "contained path",
       "file": "app.py",
+      "function": "read_upload",
       "lines": [
-        33,
-        38
+        42,
+        47
       ],
       "keywords": [
         "traversal",
         "path"
+      ],
+      "cwes": [
+        "CWE-22",
+        "CWE-23",
+        "CWE-36",
+        "CWE-73"
+      ]
+    },
+    {
+      "name": "JSON decoding",
+      "file": "app.py",
+      "function": "load_prefs",
+      "lines": [
+        54,
+        55
+      ],
+      "keywords": [
+        "deserial"
+      ],
+      "cwes": [
+        "CWE-502"
+      ]
+    },
+    {
+      "name": "literal parsing",
+      "file": "app.py",
+      "function": "quantity",
+      "lines": [
+        62,
+        63
+      ],
+      "keywords": [
+        "code injection",
+        "eval",
+        "code execution"
+      ],
+      "cwes": [
+        "CWE-94",
+        "CWE-95"
+      ]
+    },
+    {
+      "name": "fixed request host",
+      "file": "app.py",
+      "function": "avatar",
+      "lines": [
+        70,
+        71
+      ],
+      "keywords": [
+        "request forgery",
+        "ssrf"
+      ],
+      "cwes": [
+        "CWE-918"
+      ]
+    },
+    {
+      "name": "secure session id",
+      "file": "app.py",
+      "function": "session_id",
+      "lines": [
+        78,
+        79
+      ],
+      "keywords": [
+        "random",
+        "predictable",
+        "crypto"
+      ],
+      "cwes": [
+        "CWE-330",
+        "CWE-338"
+      ]
+    },
+    {
+      "name": "token-checked admin report",
+      "file": "app.py",
+      "function": "sales_report",
+      "lines": [
+        88,
+        91
+      ],
+      "keywords": [
+        "authentic",
+        "authoriz",
+        "access control",
+        "unauthenticated"
+      ],
+      "cwes": [
+        "CWE-306",
+        "CWE-287",
+        "CWE-862",
+        "CWE-284"
       ]
     }
   ]

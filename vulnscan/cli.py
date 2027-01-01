@@ -17,7 +17,7 @@ from pathlib import Path
 import anthropic
 import openai
 
-from . import report
+from . import inventory, report, weaknesses
 from .llm import LLM, AgentError, FatalError
 from .openai_llm import OpenAILLM
 from .pipeline import DEFAULT_MODEL, Config, Scanner
@@ -46,7 +46,7 @@ def _planted_link(out: str, root: Path) -> Path | None:
     for part in (path, *path.parents):
         if part.is_symlink() and part.parent.resolve().is_relative_to(root):
             return part
-    for name in ("report.json", "report.md", "sessions"):
+    for name in ("report.json", "report.md", "report.sarif", "sessions"):
         if (path / name).is_symlink():
             return path / name
     return None
@@ -80,7 +80,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--context", type=Path, metavar="FILE",
                    help="notes for the agents: deployment, past bugs, areas to focus on")
     p.add_argument("--no-sessions", action="store_true", help="do not save agent transcripts")
-    p.add_argument("--dry-run", action="store_true", help="list the files that would be scanned and exit")
+    p.add_argument("--dry-run", action="store_true",
+                   help="list the files that would be scanned and the pattern-scan leads, then exit")
     return p
 
 
@@ -111,6 +112,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(repo.files)} files", file=sys.stderr)
         for entry in repo.skipped:
             print(_printable(f"not scanned: {entry}"), file=sys.stderr)
+        # The pattern scan runs locally and costs nothing, so show what it would hand the agents.
+        leads = inventory.build(repo.root, repo.files)
+        order = [w.name for w in weaknesses.applicable({Path(f).suffix.lower() for f in repo.files})]
+        if summary := leads.summary(order):
+            print(_printable("pattern-scan leads, as file (matching lines):\n" + summary), file=sys.stderr)
+        if leads.error:
+            print(_printable(leads.error), file=sys.stderr)
         return 0
     if not repo.files:
         print("vulnscan: no readable source files", file=sys.stderr)

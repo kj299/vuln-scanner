@@ -49,7 +49,7 @@ def test_withheld_files_stay_withheld(tmp_path):
 def test_report_neutralises_model_markup():
     evil = "![x](http://e.example/?d=1) <img src=//e.example/i> [r]: http://e.example\n```\n## Fake"
     candidate = Candidate(
-        title="t\n## Confirmed", attack_class="a", file="a.py", line=1, severity="low",
+        title="t\n## Confirmed", attack_class="a", cwe="", file="a.py", line=1, severity="low",
         confidence="low", description=evil, evidence="<b>kept</b>", proof_of_concept="p",
         remediation=evil)
     finding = Finding(id="F001", candidate=candidate,
@@ -130,8 +130,8 @@ def test_double_star_glob_includes_the_root(tmp_path):
 def test_report_drops_control_characters_and_other_heading_forms(tmp_path):
     evil = "a\r## One\nTitle\n===\n- ## Two\n\x1b]0;pwn\x07"
     result = ScanResult(repository="r", failures=[evil])
-    candidate = Candidate(title="t", attack_class="a", file="a.py", line=1, severity="low",
-                          confidence="low", description=evil, evidence=evil,
+    candidate = Candidate(title="t", attack_class="a", cwe="", file="a.py", line=1,
+                          severity="low", confidence="low", description=evil, evidence=evil,
                           proof_of_concept="p", remediation="r")
     result.findings = [Finding(id="F001", candidate=candidate,
                                verdict=Verdict(verdict="confirmed", reason="r", severity="low"))]

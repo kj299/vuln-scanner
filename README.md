@@ -13,20 +13,53 @@ The post publishes no code or prompts, so those here are original. Also drawn on
   chaining findings into attack paths.
 - [Chainguard's harness](https://www.chainguard.dev/unchained/how-chainguards-frontier-ai-harness-keeps-your-code-safe):
   replaying proofs in an isolated sandbox.
+- [docs/threat-intel-vulnerability-scanners.md](docs/threat-intel-vulnerability-scanners.md):
+  which weakness classes attackers exploited in 2026 and what published work says makes
+  scanners like this one find more. It is the reason for the pattern scan, the class
+  ranking and the grounding check below.
 
 ## Pipeline
 
 | Stage | What it does |
 |---|---|
+| Pattern scan | Lists risky calls and entry points with regular expressions. No model, no cost |
 | Recon | Maps the repository and writes hunt tasks (one attack class plus one scope) |
-| Hunt | One agent per task, run in parallel |
+| Hunt | One agent per task, run in parallel, with a guide for its class and the pattern-scan leads |
+| Ground | Drops claims that cite code that is not there, and corrects drifted paths and line numbers |
 | Validate | A second agent tries to disprove each finding; it cannot add findings |
 | Dedupe | Groups findings that one fix would resolve |
 | Trace | Decides whether outside input can reach each confirmed finding |
 | Reproduce | With `--sandbox`, runs a proof of concept in an offline container |
 | Gapfill and variants | Queues under-covered areas and look-alikes for the next round |
 | Chain | Combines confirmed findings into attack paths |
-| Report | `report.md` for people, `report.json` with everything including rejections |
+| Report | `report.md` for people, `report.json` with everything including rejections, `report.sarif` for code-scanning tools |
+
+## What it looks for first
+
+`vulnscan/weaknesses.py` holds 22 weakness classes, each with its CWE ids and a short hunting
+guide. They are ranked by how many vulnerabilities of the class were added to
+[CISA's Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+in the 12 months to 31 December 2026: missing or bypassed authentication (58), memory
+corruption (36, C-family and other native code only), command injection (35), code
+injection (30), path traversal (27), missing authorization (26), unsafe deserialization (18),
+server-side request forgery (16), SQL injection (14), and so on. Reconnaissance is told to
+cover the most exploited classes that fit the code first, and the report says how often each
+confirmed finding's class is exploited. Refresh the numbers with:
+
+```bash
+python scripts/kev_counts.py
+```
+
+The pattern scan gives recall a floor that does not depend on a model noticing a file. Every
+match that reconnaissance leaves out becomes a hunt task of its own, and up to a third of the
+first round is kept for those tasks. Matches are leads, not findings: most are safe code, and
+the scan cannot see a missing check. It covers Python, JavaScript and TypeScript, Java and
+Kotlin, PHP, Ruby, Go, C and C++, C# and Rust, and skips test files. Lines that look like
+embedded secrets are listed by location only: the pattern scan does not copy their text into
+prompts, though an agent that opens the file still sees it.
+
+The report's Coverage section says how many code files the agents opened and lists the ones
+nobody opened. Code that was not opened was not reviewed; raise `--max-tasks` to reach more.
 
 ## API keys
 
@@ -130,7 +163,7 @@ After pulling a new version, run the install command again in case the dependenc
 
 Then give it access to a model provider: see [API keys](#api-keys).
 
-See which files would be sent to the API, without calling it:
+See which files would be sent to the API and what the pattern scan finds, without calling it:
 
 ```bash
 vulnscan path/to/repo --dry-run
@@ -151,6 +184,10 @@ vulnscan path/to/repo --context notes.md
 
 Each agent's transcript is saved under `vulnscan-out/sessions/` so you can check why it
 reached a conclusion. These files contain your source code; `--no-sessions` turns them off.
+
+`vulnscan-out/report.sarif` holds the confirmed findings in SARIF 2.1.0. To show them as
+code-scanning alerts on GitHub, upload it from a workflow with
+`github/codeql-action/upload-sarif`.
 
 ## Choosing a provider
 
@@ -245,8 +282,11 @@ confirmed but some agents failed, `130` interrupted.
 
 ## Measure it
 
-`evals/vulnshop` is a small app with three planted bugs and three safe look-alikes. Run it
-after changing prompts or models:
+`evals/vulnshop` is a small app with eight planted bugs and eight safe look-alikes, one pair
+for each of SQL injection, command injection, path traversal, unsafe deserialization, code
+injection, server-side request forgery, predictable tokens and missing authentication. The
+tests exploit every planted bug and show that every look-alike resists the same input. Run
+the scan after changing prompts or models; the score reports recall and precision:
 
 ```bash
 vulnscan evals/vulnshop
@@ -262,8 +302,10 @@ python evals/score.py vulnscan-out/report.json
 - Building the sandbox image from the target automatically
 - Cross-repository tracing with a symbol index
 - Resuming an interrupted scan
-- SARIF output
 - Dependency inventory (SBOM) and known-vulnerable version checks
+- Fuzzing, which the AI Cyber Challenge systems paired with model reasoning
+- A measured score: no run against a live model has been scored yet, so the effect of the
+  prompts, the pattern scan and the class ranking on real recall and precision is unknown
 
 ## Develop
 
