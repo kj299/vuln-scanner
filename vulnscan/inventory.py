@@ -31,11 +31,16 @@ C = (".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m", ".mm")
 RUST = (".rs",)
 CS = (".cs", ".cshtml")
 SHELL = (".sh", ".bash")
+PS = (".ps1", ".psm1")
 MARKUP = (".html", ".htm", ".ejs", ".hbs", ".jinja", ".j2", ".twig", ".erb", ".vue", ".svelte",
           ".cshtml", ".phtml")
-CONFIG = (".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml", ".json")
+CONFIG = (".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".properties", ".xml", ".json",
+          ".psd1")
+# Patterns for CODE apply to every language in it. PowerShell is left out because its syntax trips
+# them (`where { $_.Name }` reads as SQL built from a variable), so it has patterns of its own.
 CODE = tuple(dict.fromkeys(PY + JS + PHP + JAVA + RUBY + GO + C + RUST + CS + SHELL))
-ANY = CODE + MARKUP + CONFIG
+ANY = CODE + PS + MARKUP + CONFIG
+PS_LINE = r"^(?![\s\ufeff]*#)"  # a PowerShell line that is not a comment
 
 # (weakness class, what the hit is, file extensions, patterns that must all match a line)
 PATTERNS = [
@@ -219,6 +224,72 @@ PATTERNS = [
 
     ("race condition", "check before use", CODE,
      [r"(?<![\w.>])(mktemp|tempnam|tmpnam|access)\s*\(|os\.access\s*\(|tempfile\.mktemp\s*\("]),
+
+    # PowerShell. Names are matched in any letter case, as the language does.
+    ("command injection", "process start", PS,
+     [PS_LINE, r"(?i)\bStart-Process\b|\bsaps\s|Process\]::Start\b|ProcessStartInfo"
+      r"|(^|[;{=|])\s*(@\()?&\s*(\$[\w:.]+|\([^()]*\)|\"[^\"]*\$[^\"]*\")\s[^|;]*[$@]\w"
+      r"|\bcmd(\.exe)?[\"']?\s+/[ck]\b|\b(powershell|pwsh)(\.exe)?\b.*\s-(c|command|e|ec|enc\w*)\b"
+      r"|\bInvoke-Command\b|\bInvoke-(Wmi|Cim)Method\b|Wscript\.Shell|Shell\.Application"]),
+    ("code injection", "evaluated input", PS,
+     [PS_LINE, r"(?i)\bInvoke-Expression\b|\biex\b|ScriptBlock\]::Create|\.(InvokeScript|AddScript"
+      r"|ExpandString|NewScriptBlock)\s*\(|Assembly\]::(Unsafe)?Load(From|File)?\s*\("
+      r"|\bAdd-Type\b[^|;]*\$\w|\b(Import-Module|ipmo)\b[^|;]*\$(?!PSScriptRoot|true|false)\w"
+      r"|(^|[;{(=])\s*\.\s+[\"(]?\$(?!PSScriptRoot)\w"]),
+    ("unsafe deserialization", "object decoder", PS,
+     [PS_LINE, r"(?i)\bImport-Clixml\b|PSSerializer\]::Deserialize|BinaryFormatter|LosFormatter"
+      r"|NetDataContractSerializer|ObjectStateFormatter|SoapFormatter|SimpleTypeResolver"
+      r"|TypeNameHandling"]),
+    ("path traversal", "file access", PS,
+     [PS_LINE, r"(?i)\b(Get|Set|Add|Clear)-Content\b|\bOut-File\b|\b(Remove|Copy|Move|Rename|New)-Item\b"
+      r"|\bExpand-Archive\b|ExtractToDirectory|ExtractToFile|IO\.(File|Directory)\]::\w+\s*\("
+      r"|IO\.Stream(Reader|Writer)\b", r"\$"]),
+    ("server-side request forgery", "outbound request", PS,
+     [PS_LINE, r"(?i)\bInvoke-(WebRequest|RestMethod)\b|\b(iwr|irm)\s|\b(curl|wget)(\.exe)?\s+[-$\"'h]"
+      r"|Net\.WebClient|HttpClient\b|WebRequest\]::Create|\bStart-BitsTransfer\b"
+      r"|\bNew-WebServiceProxy\b|Sockets\.TcpClient"]),
+    ("SQL injection", "query built from text", PS,
+     [PS_LINE, r"(?i)\bselect\s.+\sfrom\s|\binsert\s+into\s|\bupdate\s+\S+\s+set\s|\bdelete\s+from\s",
+      r"(?i)\b(select|insert|update|delete)\s.*(\$[\w({]|\{\d\}|[\"']\s*\+)"]),
+    ("SQL injection", "raw query call", PS,
+     [PS_LINE, r"(?i)\bInvoke-Sqlcmd\b|\.CommandText\s*=|Sql(Command|DataAdapter)\b", r"\$[\w({].*\$[\w({]"
+      r"|=.*\$|\(.*\$"]),
+    ("SQL injection", "directory filter", PS,
+     [PS_LINE, r"(?i)\.Filter\s*=.*\$|\s-LDAPFilter\b.*\$|\bGet-AD\w+\b.*-Filter\b.*[\"{].*\$"
+      r"|\bDirectorySearcher\b.*\$|DirectoryServices\.Protocols\.SearchRequest"]),
+    ("missing authentication", "entry point", PS,
+     [PS_LINE, r"(?i)\bHttpListener\b|\.GetContext(Async)?\s*\(|\bTcpListener\b|\bUdpClient\b"
+      r"|NamedPipeServerStream|\bAdd-PodeRoute\b|\bNew-PolarisRoute\b|\bNew-(UD|PSU)Endpoint\b"
+      r"|\bRegister-PSSessionConfiguration\b"]),
+    ("missing authorization", "permission or privilege set up", PS,
+     [PS_LINE, r"(?i)\bSet-Acl\b|AccessRule\s*\(|\bicacls(\.exe)?\b.*/grant|\bNew-SmbShare\b"
+      r"|\b(Register-ScheduledTask|New-ScheduledTaskPrincipal|New-Service)\b|\bschtasks(\.exe)?\b.*/create"
+      r"|\bsc\.exe\b.*\b(create|config|sdset)\b"]),
+    ("information exposure", "secret made readable", PS,
+     [PS_LINE, r"(?i)SecureStringTo(BSTR|Global|CoTask)\w*|GetNetworkCredential\s*\("
+      r"|\bConvertFrom-SecureString\b.*-AsPlainText|\bStart-Transcript\b"]),
+    ("hardcoded credentials", "possible embedded secret", PS,
+     [r"(?i)\bConvertTo-SecureString\s+(-String\s+)?[\"'][^\"'$]{6,}[\"']|\s-Password\s+[\"'][^\"'$]{6,}[\"']"
+      r"|NetworkCredential\s*\(\s*[\"'][^\"']+[\"']\s*,\s*[\"'][^\"'$]{6,}[\"']"]),
+    ("cryptographic failure", "weak or disabled protection", PS,
+     [PS_LINE, r"(?i)-Skip(Certificate|CA|CN|Revocation)Check\b|ServerCertificate(Custom)?Validation"
+      r"|\bVerifyServerCertificate\b|DangerousAcceptAny|TrustAllCert|CertificatePolicy"
+      r"|-Algorithm\s+[\"']?(MD5|SHA1)\b|\b(MD5|SHA1)(CryptoServiceProvider|Managed|Cng)?\]::"
+      r"|\b(MD5|SHA1)CryptoServiceProvider|CipherMode\]::ECB|SecurityProtocolType\]::(Ssl3|Tls(11)?\b)"
+      r"|-AllowUnencryptedAuthentication"]),
+    ("cryptographic failure", "predictable random value", PS,
+     [PS_LINE, r"(?i)\bGet-Random\b|New-Object\s+(System\.)?Random\b|\[(System\.)?Random\]::new"]),
+    ("XML external entity", "XML parser", PS,
+     [PS_LINE, r"(?i)XmlTextReader|XmlReader\]::Create|\bXmlDocument\b|XmlUrlResolver|XPathDocument"
+      r"|DtdProcessing\b(?!.*Prohibit)"]),
+    ("security misconfiguration", "risky setting", PS,
+     [PS_LINE, r"(?i)\bSet-ExecutionPolicy\b.*(Bypass|Unrestricted)|-MpPreference\b.*-(Exclusion|Disable)"
+      r"|\bAllowUnencrypted\b|WSMan:.*TrustedHosts|\bEnable-WSManCredSSP\b|\bEnable-PSRemoting\b"
+      r"|\bSet-NetFirewallProfile\b.*-Enabled\b.*False|https?://[+*]:"
+      r"|(ItemProperty|reg(\.exe)?\s+add)\b.*(LocalAccountTokenFilterPolicy|EnableLUA)"]),
+    ("race condition", "fixed name in a shared folder", PS,
+     [PS_LINE, r"(?i)(\$env:(TEMP|TMP)\b|GetTempPath\s*\().*[\\/\"']|\$\w+\s*=\s*[\"'][^\"']*\\Windows\\Temp\\",
+      r"(?i)^(?!.*(New-?Guid|GetRandomFileName))"]),
 ]
 
 
@@ -226,11 +297,11 @@ def is_test(path: str) -> bool:
     parts = PurePosixPath(path.lower()).parts
     name = parts[-1]
     return (bool(TEST_PARTS & set(parts[:-1])) or name.startswith("test_")
-            or bool(re.search(r"([._-]test|_spec|\.spec|\.test)\.\w+$", name)) or name == "conftest.py")
+            or bool(re.search(r"([._-]test|_spec|\.spec|\.tests?)\.\w+$", name)) or name == "conftest.py")
 
 
 def is_code(path: str) -> bool:
-    return path.lower().endswith(CODE) and not is_test(path)
+    return path.lower().endswith(CODE + PS) and not is_test(path)
 
 
 def scan_lines(path: str, lines) -> list[list]:
