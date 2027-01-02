@@ -54,9 +54,11 @@ The pattern scan gives recall a floor that does not depend on a model noticing a
 match that reconnaissance leaves out becomes a hunt task of its own, and up to a third of the
 first round is kept for those tasks. Matches are leads, not findings: most are safe code, and
 the scan cannot see a missing check. It covers Python, JavaScript and TypeScript, Java and
-Kotlin, PHP, Ruby, Go, C and C++, C# and Rust, and skips test files. Lines that look like
-embedded secrets are listed by location only: the pattern scan does not copy their text into
-prompts, though an agent that opens the file still sees it.
+Kotlin, PHP, Ruby, Go, C and C++, C#, Rust and PowerShell, and skips test files. Lines that
+look like embedded secrets are listed by location only: the pattern scan does not copy their
+text into prompts, though an agent that opens the file still sees it. Files saved as UTF-16,
+which older Windows tools do with some scripts, are not scanned; `--dry-run` lists them as
+binary. Save them as UTF-8 first.
 
 The report's Coverage section says how many code files the agents opened and lists the ones
 nobody opened. Code that was not opened was not reviewed; raise `--max-tasks` to reach more.

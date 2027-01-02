@@ -86,6 +86,102 @@ def test_pattern_scan_withholds_secrets_and_skips_tests(tmp_path):
     assert not inventory.is_test("src/contest.py") and not inventory.is_code("README.md")
 
 
+POWERSHELL = {
+    "command injection": (
+        ["Start-Process $tool -ArgumentList $name", "start-process notepad", "$out = & $exe -Path $name",
+         '& "$dir\\tool.exe" $name', "& $exe @arguments", "cmd /c $line", "cmd.exe /c dir",
+         "powershell.exe -NoProfile -Command $text", "pwsh -enc $blob",
+         "[System.Diagnostics.Process]::Start($exe)", "Invoke-Command -ComputerName $h -ScriptBlock $b"],
+        ["$a -and $b", "& $refresh", "if ((& $check $path)) { 1 }", "powershell -File fixed.ps1",
+         "Get-Process | Stop-Process"]),
+    "code injection": (
+        ["Invoke-Expression $text", "$text | IEX", "[scriptblock]::Create($text)", ". $path",
+         "$ExecutionContext.InvokeCommand.ExpandString($text)", "Import-Module $path",
+         "Add-Type -TypeDefinition $source", "[Reflection.Assembly]::LoadFrom($path)"],
+        ["Add-Type -AssemblyName System.Security", "Import-Module BitsTransfer", '. "$PSScriptRoot\\lib.ps1"',
+         "Import-Module $PSScriptRoot\\lib.psm1", "$x = $a.$b", "$complexity = 3"]),
+    "unsafe deserialization": (
+        ["Import-Clixml $path", "[Management.Automation.PSSerializer]::Deserialize($text)"],
+        ["ConvertFrom-Json $text", "Export-Clixml $path"]),
+    "path traversal": (
+        ["Get-Content -Path $name", "remove-item $dir -Recurse", "Expand-Archive $zip -DestinationPath $dir",
+         "[System.IO.File]::ReadAllBytes($name)"],
+        ["Get-Content fixed.txt", "Get-ChildItem $dir"]),
+    "server-side request forgery": (
+        ["Invoke-WebRequest -Uri $url", "irm $url", "(New-Object Net.WebClient).DownloadString($url)",
+         "Start-BitsTransfer $url"],
+        ["$confirm = 1", "Resolve-DnsName $name"]),
+    "SQL injection": (
+        ['$q = "SELECT id FROM users WHERE name = \'$name\'"', "$q = 'select a from t where b = {0}' -f $b",
+         "Invoke-Sqlcmd -Query $q -ServerInstance $s", '$cmd.CommandText = "exec p $name"',
+         "$searcher.Filter = $Filter", 'Get-ADUser -Filter "Name -eq \'$name\'"',
+         'Get-ADObject -LDAPFilter "(cn=$name)"'],
+        ["Get-Process | where { $_.Name -eq $name } | select $cols", "$rows | Select-Object -First $n",
+         "$q = 'SELECT 1 FROM users'", "if (Test-LdapFilter -Filter $f) { 1 }"]),
+    "missing authentication": (
+        ["$l = New-Object System.Net.HttpListener", "$context = $l.GetContext()",
+         "Add-PodeRoute -Method Get -Path '/run' -ScriptBlock $b"],
+        ["$context = Get-AzContext"]),
+    "missing authorization": (
+        ["icacls $dir /grant 'Users:(F)'", "Set-Acl -Path $dir -AclObject $acl",
+         "Register-ScheduledTask -TaskName t -User SYSTEM -Action $a"],
+        ["icacls $dir", "Get-Acl $dir"]),
+    "information exposure": (
+        ["[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)", "$c.GetNetworkCredential().Password",
+         "Start-Transcript $log"],
+        ["$c = Get-Credential", "ConvertFrom-SecureString $s"]),
+    "hardcoded credentials": (
+        ["ConvertTo-SecureString 'Summer2026!' -AsPlainText -Force", "$dbPassword = 'Summer2026!'",
+         "New-LocalUser x -Password 'Summer2026!'", "New-Object Net.NetworkCredential('bob', 'Summer2026!')"],
+        ["ConvertTo-SecureString $text -AsPlainText -Force", "$p = Read-Host -AsSecureString"]),
+    "cryptographic failure": (
+        ["Invoke-RestMethod https://x -SkipCertificateCheck", "$o.VerifyServerCertificate = { $true }",
+         "[Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }",
+         "Get-FileHash $f -Algorithm MD5", "$token = Get-Random", "[Net.SecurityProtocolType]::Tls"],
+        ["Get-FileHash $f -Algorithm SHA256", "[Net.SecurityProtocolType]::Tls12", "$mode = 'none'"]),
+    "XML external entity": (
+        ["$d = New-Object System.Xml.XmlDocument", "$s.DtdProcessing = 'Parse'"],
+        ["$s.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit"]),
+    "security misconfiguration": (
+        ["Set-ExecutionPolicy Bypass -Scope LocalMachine", "Add-MpPreference -ExclusionPath $d",
+         "$l.Prefixes.Add('http://+:8080/')", "Set-ItemProperty $key -Name EnableLUA -Value 0"],
+        ["Set-ExecutionPolicy RemoteSigned", "Get-MpPreference", "$found = 'EnableLUA'"]),
+    "race condition": (
+        ['$f = "$env:TEMP\\setup.ps1"', "$f = Join-Path $env:TEMP 'setup.ps1'",
+         "$f = 'C:\\Windows\\Temp\\job.ps1'"],
+        ["$f = Join-Path $env:TEMP ([guid]::NewGuid().ToString() + '.ps1')", "param($Dir = $env:TEMP)"]),
+}
+
+
+@pytest.mark.parametrize("weakness", POWERSHELL)
+def test_powershell_patterns(weakness):
+    def found(line, path="tools/run.ps1"):
+        return [hit for hit in inventory.scan_lines(path, [line]) if hit[0] == weakness]
+
+    risky, fine = POWERSHELL[weakness]
+    assert [line for line in risky if not found(line)] == []
+    assert [line for line in fine if found(line)] == []
+    assert found(risky[0], "lib/Run.PSM1")
+    if weakness != "hardcoded credentials":  # a secret in a comment is still a secret
+        assert [line for line in risky if found(f"  # {line}")] == []
+
+
+def test_every_powershell_pattern_group_has_a_test():
+    assert {entry[0] for entry in inventory.PATTERNS if entry[2] == inventory.PS} == set(POWERSHELL)
+    assert all(weaknesses.find(name).name == name for name in POWERSHELL)
+
+
+def test_powershell_files_are_scanned_and_secrets_withheld(tmp_path):
+    (tmp_path / "run.ps1").write_text("# iex $x\nIEX $x\n$password = 'Summer2026!'\n", encoding="utf-8-sig")
+    (tmp_path / "run.Tests.ps1").write_text("iex $x\n")
+    repo = Repo(tmp_path)
+    found = inventory.build(repo.root, repo.files)
+    assert [(h.weakness, h.file, h.line, h.text) for h in found.hits] == [
+        ("code injection", "run.ps1", 2, "IEX $x"),
+        ("hardcoded credentials", "run.ps1", 3, "(text withheld)")]
+    assert inventory.is_code("run.ps1") and not inventory.is_code("run.Tests.ps1")
+
+
 def test_pattern_scan_failure_is_reported_not_fatal(tmp_path, monkeypatch):
     def slow(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
